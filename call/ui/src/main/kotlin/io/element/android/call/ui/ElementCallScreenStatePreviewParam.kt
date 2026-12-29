@@ -374,6 +374,19 @@ open class ElementCallScreenStatePreviewParam : PreviewParameterProvider<Element
                 videoFrames = mapOf(A_REMOTE_MEMBER_ID to emptyFlow()),
                 isStageChromeVisible = false,
             ),
+            anElementCallScreenState(connection = ElementCallConnection.ConnectingMedia).copy(isNativePlusEnabled = true),
+            anElementCallScreenState(
+                connection = ElementCallConnection.Calling(A_CALLEE, isRinging = true),
+                participants = listOf(aLocalParticipant()),
+                isCameraEnabled = true,
+                isDm = true,
+            ).copy(isNativePlusEnabled = true),
+            anElementCallScreenState(
+                memberCount = 3,
+                participants = aSmallGroup(),
+                activeSpeakerIds = setOf(A_REMOTE_MEMBER_ID),
+                audioLevels = mapOf(A_REMOTE_MEMBER_ID to MatrixRtcAudioLevel(level = 0.8f, frameCount = 100)),
+            ).copy(isNativePlusEnabled = true),
         )
 }
 
@@ -459,6 +472,7 @@ fun anElementCallScreenState(
     videoFrames = videoFrames.toImmutableMap(),
     roomName = roomName,
     isDm = isDm,
+    isNativePlusEnabled = false,
     connectedAtElapsedMs = connectedAtElapsedMs,
     // Derived rather than passed, so a preview cannot describe a call whose tiles disagree with its
     // participants - which is exactly the sort of state the real presenter can never produce.

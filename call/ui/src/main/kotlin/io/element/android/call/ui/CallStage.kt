@@ -139,6 +139,8 @@ internal fun CallStage(
     drawsGlow: Boolean = true,
 ) {
     val isLobby = state.lobby != null
+    val showBackdrops = state.isNativePlusEnabled && !state.isLeavingForPictureInPicture
+    val animateSpeech = showBackdrops && !rememberReduceMotion()
     val chosen = arrangement ?: when {
         isLobby -> CallStageArrangement.Lobby
         SmallCallLayout.applies(state.tiles) -> CallStageArrangement.SmallCall
@@ -486,6 +488,14 @@ internal fun CallStage(
             val isRinging = tile.ring != null
             PlacedTile(
                 tile = tile,
+                backdropLevel = tile.backdropLevel(
+                    nativePlus = showBackdrops,
+                    level = if (animateSpeech && !tile.hasVideo && isPresent && isVisible.value) {
+                        state.audioLevels[tile.memberId]?.level
+                    } else {
+                        null
+                    },
+                ),
                 videoFrames = state.videoFrames[tile.tileId],
                 appearance = slot.appearance,
                 slot = slot,
@@ -740,6 +750,7 @@ private fun rememberLive(isVisible: Boolean, isNear: Boolean): Boolean {
 @Composable
 private fun PlacedTile(
     tile: CallTileData,
+    backdropLevel: Float?,
     videoFrames: Flow<MatrixRtcVideoFrame>?,
     appearance: CallTileAppearance,
     slot: TileSlot,
@@ -843,8 +854,9 @@ private fun PlacedTile(
     if (videoFrames != null) lastFrames.value = videoFrames
     val frames = videoFrames ?: lastFrames.value.takeIf { !isPresent }
 
-    CallTile(
+    StageCallTile(
         tile = tile,
+        backdropLevel = if (isVisible.value) backdropLevel else null,
         videoFrames = frames,
         appearance = appearance,
         stats = stats,

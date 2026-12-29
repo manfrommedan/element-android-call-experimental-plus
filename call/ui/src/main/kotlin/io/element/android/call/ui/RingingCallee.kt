@@ -29,7 +29,7 @@ import io.element.android.call.ui.theme.ElementCallTheme
  * their picture in (030 R15, R21). Read as "Calling" and their name (R22).
  */
 @Composable
-internal fun RingingCallee(tile: CallTileData, modifier: Modifier = Modifier) {
+internal fun RingingCallee(tile: CallTileData, modifier: Modifier = Modifier, showBackdrop: Boolean = false) {
     val isNotSent = tile.ring == CallRing.NOT_SENT
     val description = if (isNotSent) {
         stringResource(R.string.element_call_ring_not_sent)
@@ -42,6 +42,7 @@ internal fun RingingCallee(tile: CallTileData, modifier: Modifier = Modifier) {
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
+        if (showBackdrop) CallTileBackdrop(tile.userId.value, level = 0f, waiting = true)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             ElementCallAvatar(userId = tile.userId, roomMember = tile.roomMember, size = ElementCallAvatarSize.Spotlight)
             if (isNotSent) {

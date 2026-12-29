@@ -60,6 +60,9 @@ open class LobbyElementCallScreenStatePreviewParam : PreviewParameterProvider<El
                 lobby = aReadyLobby(label = ElementCallLobbyJoinLabel.JOIN, memberCount = 2, camera = ElementCallLobbyCamera.NOT_ALLOWED),
                 camera = ElementCallLobbyCamera.NOT_ALLOWED,
             ),
+            aLobbyScreenState(
+                lobby = aReadyLobby(label = ElementCallLobbyJoinLabel.JOIN, memberCount = 3, camera = ElementCallLobbyCamera.OFF),
+            ).copy(isNativePlusEnabled = true),
         )
 }
 

@@ -43,7 +43,7 @@ fun DefaultElementCallAvatar(
         ?.uppercaseChar()
         ?.toString()
         ?: "?"
-    val background = AVATAR_COLORS[(data.id.hashCode() and Int.MAX_VALUE) % AVATAR_COLORS.size]
+    val background = avatarBackground(data.id)
     Box(
         modifier = modifier
             .size(size)
@@ -60,6 +60,8 @@ fun DefaultElementCallAvatar(
         )
     }
 }
+
+internal fun avatarBackground(id: String): Color = AVATAR_COLORS[(id.hashCode() and Int.MAX_VALUE) % AVATAR_COLORS.size]
 
 /** Compound's avatar background colours, dark theme. */
 private val AVATAR_COLORS = listOf(

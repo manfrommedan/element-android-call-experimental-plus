@@ -732,6 +732,13 @@ private fun ScreenShareBanner(state: ElementCallScreenState, modifier: Modifier 
 @Composable
 private fun ConnectingPlaceholder(state: ElementCallScreenState) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (state.isNativePlusEnabled && !state.isLeavingForPictureInPicture) {
+            val waiting = when (state.connection) {
+                is ElementCallConnection.Calling, ElementCallConnection.Joining, ElementCallConnection.ConnectingMedia -> true
+                else -> false
+            }
+            CallTileBackdrop(userId = null, level = 0f, waiting = waiting)
+        }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = state.connection.label(),
@@ -779,7 +786,15 @@ private fun CallControlsBar(
             // a state that reports every delta consumed leaves nothing for the stage's scrollable.
             .scrollable(rememberScrollableState { it }, Orientation.Vertical)
             .clip(CircleShape)
-            .background(ElementCallTheme.colors.bgSubtleSecondary)
+            .then(
+                if (state.isNativePlusEnabled) {
+                    Modifier
+                        .background(ElementCallTheme.colors.barBackground.copy(alpha = 0.94f))
+                        .border(1.dp, ElementCallTheme.colors.borderControl, CircleShape)
+                } else {
+                    Modifier.background(ElementCallTheme.colors.bgSubtleSecondary)
+                }
+            )
             .padding(PILL_PADDING),
         horizontalArrangement = Arrangement.spacedBy(BUTTON_GAP),
         verticalAlignment = Alignment.CenterVertically,

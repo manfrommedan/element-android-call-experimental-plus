@@ -10,6 +10,7 @@ package io.element.android.call.ui
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -31,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +41,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,9 +90,36 @@ fun CallTile(
     onVideoSizeChange: ((IntSize) -> Unit)? = null,
     /** The corner our own tile floats in, which a screen reader says (019 R26); null when it does not float. */
     floatingCorner: ElementCallOwnTileCorner? = null,
+) = StageCallTile(
+    tile = tile,
+    backdropLevel = null,
+    videoFrames = videoFrames,
+    modifier = modifier,
+    appearance = appearance,
+    stats = stats,
+    fit = fit,
+    showName = showName,
+    videoTransform = videoTransform,
+    onVideoSizeChange = onVideoSizeChange,
+    floatingCorner = floatingCorner,
+)
+
+@Composable
+internal fun StageCallTile(
+    tile: CallTileData,
+    backdropLevel: Float?,
+    videoFrames: Flow<MatrixRtcVideoFrame>?,
+    modifier: Modifier,
+    appearance: CallTileAppearance,
+    stats: TileStats?,
+    fit: Float,
+    showName: Boolean,
+    videoTransform: VideoTransform,
+    onVideoSizeChange: ((IntSize) -> Unit)?,
+    floatingCorner: ElementCallOwnTileCorner?,
 ) {
     if (tile.ring != null) {
-        RingingCallee(tile = tile, modifier = modifier)
+        RingingCallee(tile = tile, modifier = modifier, showBackdrop = backdropLevel != null)
         return
     }
     // One per tile, for the life of the tile. Emphatically *not* keyed on [stats], which is rebuilt on
@@ -142,9 +172,16 @@ fun CallTile(
                 }
             ),
     ) {
+        val avatarSize = when (appearance) {
+            CallTileAppearance.Grid, CallTileAppearance.Floating -> ElementCallAvatarSize.Tile
+            else -> ElementCallAvatarSize.Spotlight
+        }
         if (videoFrames != null) {
+            // Only cover a newly created renderer. Visibility, PiP and flow changes do not re-arm its first-frame callback.
+            val firstFrame = remember { if (backdropLevel != null) mutableStateOf(false) else null }
             CallVideoRenderer(
                 frames = videoFrames,
+                onFirstFrame = firstFrame?.let { seen -> { seen.value = true } },
                 isMirrored = tile.isVideoMirrored,
                 modifier = Modifier
                     .fillMaxSize()
@@ -159,7 +196,22 @@ fun CallTile(
                 onVideoSizeChange = onVideoSizeChange,
                 fit = fit,
             )
+            if (firstFrame != null && backdropLevel != null) {
+                val opacity by animateFloatAsState(if (firstFrame.value) 0f else 1f, tween(220), label = "First picture")
+                if (opacity > 0f) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = opacity }.clearAndSetSemantics {},
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CallTileBackdrop(tile.userId.value, level = backdropLevel, waiting = false)
+                        Box(Modifier.offset(y = -avatarRaise)) {
+                            ElementCallAvatar(tile.userId, tile.roomMember, avatarSize)
+                        }
+                    }
+                }
+            }
         } else {
+            if (backdropLevel != null) CallTileBackdrop(tile.userId.value, level = backdropLevel, waiting = false)
             Box(modifier = Modifier.fillMaxSize().offset(y = -avatarRaise), contentAlignment = Alignment.Center) {
                 // One to one, the picture fills the screen and has no edge for the speaking ring.
                 if (appearance == CallTileAppearance.FullBleed) SpeakingPulses(isSpeaking = tile.isActiveSpeaker, avatarSize = ElementCallAvatarSize.Spotlight)
@@ -170,10 +222,7 @@ fun CallTile(
                 ElementCallAvatar(
                     userId = tile.userId,
                     roomMember = tile.roomMember,
-                    size = when (appearance) {
-                        CallTileAppearance.Grid, CallTileAppearance.Floating -> ElementCallAvatarSize.Tile
-                        else -> ElementCallAvatarSize.Spotlight
-                    },
+                    size = avatarSize,
                 )
             }
         }
