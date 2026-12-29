@@ -10,6 +10,7 @@ package io.element.android.call.impl.rtc.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
 import io.element.android.call.api.rtc.MatrixRtcCameraEffect
 import io.element.android.call.api.rtc.MatrixRtcCameraEffectState
 import io.element.android.call.api.rtc.MatrixRtcCameraEffectStatus
@@ -53,6 +54,35 @@ internal data class CameraEffectAssets(
     }
 }
 
+/** Checked on frames and retries, so a missing WebRTC callback never needs a timer thread. */
+internal class CameraSwitchGate(private val nowMs: () -> Long = SystemClock::elapsedRealtime) {
+    private var pending: Any? = null
+    private var deadlineMs = 0L
+
+    fun begin(): Any? {
+        if (isPending()) return null
+        deadlineMs = nowMs() + SWITCH_TIMEOUT_MS
+        return Any().also { pending = it }
+    }
+
+    // A late success still describes the physical camera until another request supersedes it.
+    fun isPending(): Boolean = pending != null && nowMs() < deadlineMs
+
+    fun finish(token: Any): Boolean {
+        if (pending !== token) return false
+        pending = null
+        return true
+    }
+
+    fun reset() {
+        pending = null
+    }
+
+    private companion object {
+        const val SWITCH_TIMEOUT_MS = 5_000L
+    }
+}
+
 internal class CameraEffectPipeline(
     private val context: Context,
     private val assets: CameraEffectAssets,
@@ -66,7 +96,7 @@ internal class CameraEffectPipeline(
     private var running = false
     private var generation = 0L
     private var track: FfiLocalTrack? = null
-    private var cameraSwitch: Any? = null
+    private val cameraSwitch = CameraSwitchGate()
     private var worker: Worker? = null
     private var processingFailed = false
     private var lastTimestampUs: Long? = null
@@ -77,14 +107,13 @@ internal class CameraEffectPipeline(
 
     override fun select(effect: MatrixRtcCameraEffect) = synchronized(lock) {
         if (effect !in choices) return@synchronized
-        photo = null
         updateSelection(effect)
     }
 
     override fun selectPhoto(uri: String) = synchronized(lock) {
         val selected = Uri.parse(uri)
         if (selected.scheme != "content") return@synchronized
-        selectPhoto(selected)
+        updateSelection(MatrixRtcCameraEffect.PHOTO, selected)
     }
 
     override suspend fun savedPhotos() = withContext(Dispatchers.IO) {
@@ -106,7 +135,7 @@ internal class CameraEffectPipeline(
 
     override suspend fun selectSavedPhoto(id: String): Boolean = withContext(Dispatchers.IO) {
         val saved = gallery.find(id) ?: return@withContext false
-        synchronized(lock) { selectPhoto(Uri.fromFile(saved)) }
+        synchronized(lock) { updateSelection(MatrixRtcCameraEffect.PHOTO, Uri.fromFile(saved), savedPhotoId = id) }
         true
     }
 
@@ -114,37 +143,34 @@ internal class CameraEffectPipeline(
         val removed = runCatchingExceptions { gallery.remove(id) }.getOrNull() ?: return@withContext false
         synchronized(lock) {
             if (photo == Uri.fromFile(removed)) {
-                photo = null
                 updateSelection(MatrixRtcCameraEffect.BLUR)
             }
         }
         true
     }
 
-    private fun selectPhoto(uri: Uri) {
+    private fun updateSelection(effect: MatrixRtcCameraEffect, uri: Uri? = null, savedPhotoId: String? = null) {
         photo = uri
-        updateSelection(MatrixRtcCameraEffect.PHOTO)
-    }
-
-    private fun updateSelection(effect: MatrixRtcCameraEffect) {
         generation++
         lastTimestampUs = null
         processingFailed = false
         val status = if (effect == MatrixRtcCameraEffect.NONE) MatrixRtcCameraEffectStatus.OFF else MatrixRtcCameraEffectStatus.APPLYING
-        val savedPhotoId = photo?.takeIf { it.scheme == "file" }?.lastPathSegment?.removeSuffix(".jpg")
         mutableState.value = MatrixRtcCameraEffectState(effect, status, savedPhotoId)
         if (effect == MatrixRtcCameraEffect.NONE) releaseWorker()
     }
 
     fun start() = synchronized(lock) {
         running = true
-        if (mutableState.value.status == MatrixRtcCameraEffectStatus.UNAVAILABLE) updateSelection(mutableState.value.effect)
+        val selection = mutableState.value
+        if (selection.status == MatrixRtcCameraEffectStatus.UNAVAILABLE) {
+            updateSelection(selection.effect, photo, selection.savedPhotoId)
+        }
     }
 
     fun stop() = synchronized(lock) {
         running = false
         track = null
-        cameraSwitch = null
+        cameraSwitch.reset()
         invalidateFrames()
         releaseWorker()
     }
@@ -155,13 +181,12 @@ internal class CameraEffectPipeline(
     }
 
     fun beginCameraSwitch(): Any? = synchronized(lock) {
-        if (!running || cameraSwitch != null) return@synchronized null
-        invalidateFrames()
-        Any().also { cameraSwitch = it }
+        if (!running) return@synchronized null
+        cameraSwitch.begin()?.also { invalidateFrames() }
     }
 
     fun endCameraSwitch(token: Any) = synchronized(lock) {
-        if (cameraSwitch === token) cameraSwitch = null
+        cameraSwitch.finish(token)
     }
 
     private fun invalidateFrames() {
@@ -172,23 +197,35 @@ internal class CameraEffectPipeline(
         }
     }
 
-    fun publish(frame: VideoFrame) = synchronized(lock) {
-        if (!running || cameraSwitch != null) return@synchronized
-        val effect = mutableState.value.effect
-        val frameTrack = track
-        if (effect == MatrixRtcCameraEffect.NONE) {
-            publisher.publish(frameTrack, frame)
-            return@synchronized
+    fun publish(frame: VideoFrame) {
+        val timestampUs = frame.timestampNs / 1_000L
+        val frameGeneration = synchronized(lock) {
+            if (!running || cameraSwitch.isPending() || processingFailed) return
+            if (mutableState.value.effect != MatrixRtcCameraEffect.NONE) {
+                if (worker?.busy == true || worker?.closing == true) return
+                if (lastTimestampUs?.let { timestampUs - it in 0L until 66_000L } == true) return
+            }
+            generation
         }
-        if (processingFailed) return@synchronized
+        // Conversion can wait on GL. A track, camera or effect change during that wait invalidates even a raw frame.
+        val packed = publisher.pack(frame) ?: return
+        synchronized(lock) {
+            if (!running || generation != frameGeneration || processingFailed) return
+            val effect = mutableState.value.effect
+            if (effect == MatrixRtcCameraEffect.NONE) {
+                publisher.publish(track, packed)
+            } else {
+                process(packed, effect, frameGeneration)
+            }
+        }
+    }
+
+    private fun process(packed: PackedVideoFrame, effect: MatrixRtcCameraEffect, frameGeneration: Long) {
         val current = worker ?: Worker().also { worker = it }
         // Never queue camera buffers. The worker only owns copied planes, not a held camera texture.
-        if (current.busy || current.closing) return@synchronized
-        val timestampUs = frame.timestampNs / 1_000L
-        if (lastTimestampUs?.let { timestampUs - it in 0L until 66_000L } == true) return@synchronized
-        val packed = publisher.pack(frame) ?: return@synchronized
-        lastTimestampUs = timestampUs
-        val frameGeneration = generation
+        if (current.busy || current.closing) return
+        lastTimestampUs = packed.timestampUs
+        val frameTrack = track
         val framePhoto = photo
         current.busy = true
         current.executor.execute {

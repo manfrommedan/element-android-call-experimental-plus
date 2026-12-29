@@ -28,6 +28,9 @@ interface MatrixRtcClient {
      */
     fun camera(): MatrixRtcLocalCamera
 
+    /** Clients without background processing keep their standard camera. */
+    fun camera(enableEffects: Boolean): MatrixRtcLocalCamera = camera()
+
     /** Whether the homeserver answers: the current value, then every change. Live from the client, before any call. */
     fun signallingHealth(): Flow<MatrixRtcSignallingHealth>
 

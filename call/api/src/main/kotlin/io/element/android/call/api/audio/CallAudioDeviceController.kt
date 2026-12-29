@@ -41,6 +41,9 @@ interface CallAudioDeviceController {
      */
     fun start(preferLoudspeaker: Boolean)
 
+    /** Hosts with their own router keep their existing routing policy. */
+    fun start(preferLoudspeaker: Boolean, nativePlus: Boolean) = start(preferLoudspeaker)
+
     /** Send call audio to [device]. No effect if it is no longer connected. */
     fun select(device: CallAudioDevice)
 

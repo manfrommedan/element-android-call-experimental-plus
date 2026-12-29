@@ -75,7 +75,7 @@ internal interface ElementCallPlatform {
     fun isCameraSwitchAvailable(): Boolean
 
     /** A renderer for one call's sound effects, released when it ends. */
-    fun createCallSoundEffectRenderer(volume: Float): CallSoundEffectRenderer
+    fun createCallSoundEffectRenderer(volume: Float, directFeedback: Boolean): CallSoundEffectRenderer
 
     /** How long a received reaction waits before it appears, at random up to half a second (037 R2b). */
     fun reactionSpread(): Duration
@@ -106,7 +106,8 @@ internal class DefaultElementCallPlatform(
         return CameraCharacteristics.LENS_FACING_FRONT in facings && CameraCharacteristics.LENS_FACING_BACK in facings
     }
 
-    override fun createCallSoundEffectRenderer(volume: Float): CallSoundEffectRenderer = DefaultCallSoundEffectRenderer(context, volume)
+    override fun createCallSoundEffectRenderer(volume: Float, directFeedback: Boolean): CallSoundEffectRenderer =
+        DefaultCallSoundEffectRenderer(context, volume, directFeedback)
 
     override fun reactionSpread(): Duration = Random.nextLong(0, MAXIMUM_REACTION_SPREAD.inWholeMilliseconds + 1).milliseconds
 

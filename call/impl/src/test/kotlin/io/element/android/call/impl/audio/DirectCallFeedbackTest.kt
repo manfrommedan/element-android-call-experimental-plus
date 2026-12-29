@@ -21,6 +21,36 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class DirectCallFeedbackTest {
     @Test
+    fun `an initially degraded connection does not announce a reconnect before the first successful connection`() = runTest {
+        val statuses = MutableStateFlow<MatrixRtcCallStatus>(MatrixRtcCallStatus.Connected(0L, degraded = true))
+        val cues = mutableListOf<CallSoundEffect>()
+        backgroundScope.launch { playDirectCallFeedback(statuses, cues::add) }
+        advanceTimeBy(2_000)
+        assertThat(cues).isEmpty()
+        statuses.value = MatrixRtcCallStatus.Connected(0L, degraded = false)
+        runCurrent()
+        assertThat(cues).containsExactly(CallSoundEffect.CONNECTED)
+    }
+
+    @Test
+    fun `a suppressed warning does not produce an audible recovery cue`() = runTest {
+        val statuses = MutableStateFlow<MatrixRtcCallStatus>(MatrixRtcCallStatus.Connected(0L, degraded = false))
+        val attempts = mutableListOf<CallSoundEffect>()
+        backgroundScope.launch {
+            playDirectCallFeedback(statuses) {
+                attempts += it
+                it != CallSoundEffect.RECONNECTING
+            }
+        }
+        runCurrent()
+        statuses.value = MatrixRtcCallStatus.Connected(0L, degraded = true)
+        advanceTimeBy(2_000)
+        statuses.value = MatrixRtcCallStatus.Connected(0L, degraded = false)
+        runCurrent()
+        assertThat(attempts).containsExactly(CallSoundEffect.CONNECTED, CallSoundEffect.RECONNECTING).inOrder()
+    }
+
+    @Test
     fun `a short interruption does not play either a warning or a recovery sound`() = runTest {
         val statuses = MutableStateFlow<MatrixRtcCallStatus>(MatrixRtcCallStatus.Connecting)
         val cues = mutableListOf<CallSoundEffect>()

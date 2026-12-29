@@ -18,11 +18,11 @@ import androidx.core.content.getSystemService
 import io.element.android.call.api.audio.CallAudioDevice
 import io.element.android.call.api.audio.CallAudioDeviceController
 import io.element.android.call.api.audio.CallAudioDeviceType
+import io.element.android.call.impl.util.runCatchingExceptions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import timber.log.Timber
-import java.util.concurrent.Executors
 
 /**
  * Real audio routing over `AudioManager`.
@@ -56,6 +56,8 @@ class DefaultCallAudioDeviceController(
 
     /** Whether the loudspeaker outranks the earpiece for this call: see [start]. */
     private var preferLoudspeaker = false
+    private var nativePlus = false
+    private var legacySco: LegacyBluetoothSco? = null
 
     private var hasRegisteredCallbacks = false
 
@@ -81,8 +83,11 @@ class DefaultCallAudioDeviceController(
     @get:RequiresApi(Build.VERSION_CODES.S)
     private val communicationDeviceChangedListener by lazy {
         AudioManager.OnCommunicationDeviceChangedListener { device ->
+            if (!hasRegisteredCallbacks) return@OnCommunicationDeviceChangedListener
             Timber.d("CallAudio: platform routed to ${device?.type}")
-            _selectedDevice.value = device?.toCallAudioDevice()
+            val selected = device?.toCallAudioDevice(nativePlus)
+            _selectedDevice.value = selected
+            if (nativePlus) updateProximityWakeLock(selected)
         }
     }
 
@@ -94,41 +99,64 @@ class DefaultCallAudioDeviceController(
      */
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            if (!hasRegisteredCallbacks) return
+            val previous = _devices.value
             refreshDevices()
             // A headset appearing mid-call is a request to use it: it is the reason someone reached
             // for it. Only ever an upgrade though - it must not drag a deliberate speakerphone call
             // back to the earpiece just because the earpiece "appeared".
             val best = _devices.value.firstOrNull() ?: return
-            val current = _selectedDevice.value
+            val current = legacySco?.device ?: _selectedDevice.value
+            // An unrelated device callback must not undo an explicit speaker/earpiece choice.
+            if (nativePlus && current != null && previous.any { it.id == best.id && it.type == best.type }) return
             if (current == null || priorityOf(best.type) < priorityOf(current.type)) {
                 select(best)
             }
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            if (!hasRegisteredCallbacks) return
             refreshDevices()
             // If what we were using has gone, fall to the next best rather than leaving the call
             // routed at nothing.
-            val current = _selectedDevice.value
-            if (current != null && _devices.value.none { it.id == current.id }) {
-                _devices.value.firstOrNull()?.let(::select)
+            val current = legacySco?.device ?: _selectedDevice.value
+            if (current == null && !nativePlus) return
+            if (current != null && _devices.value.any { it.id == current.id && (!nativePlus || it.type == current.type) }) return
+            if (nativePlus) {
+                stopLegacySco()
+                _selectedDevice.value = null
+                updateProximityWakeLock(null)
             }
+            _devices.value.firstOrNull()?.let(::select)
         }
     }
 
-    override fun start(preferLoudspeaker: Boolean) {
+    override fun start(preferLoudspeaker: Boolean) = start(preferLoudspeaker, nativePlus = false)
+
+    override fun start(preferLoudspeaker: Boolean, nativePlus: Boolean) {
         // Re-entrant on purpose: losing the original mode to a second start would mean handing back
         // MODE_IN_COMMUNICATION for good.
-        if (modeBeforeCall != null) return
+        if (modeBeforeCall != null) {
+            // A new call can inherit the route while the preceding call plays its end sound.
+            if (this.nativePlus != nativePlus || this.preferLoudspeaker != preferLoudspeaker) {
+                stopLegacySco()
+                this.nativePlus = nativePlus
+                this.preferLoudspeaker = preferLoudspeaker
+                refreshDevices()
+                _devices.value.firstOrNull()?.let(::select)
+            }
+            return
+        }
         modeBeforeCall = audioManager.mode
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
 
         // Set before the first refresh, since it decides the order the devices come out in.
         this.preferLoudspeaker = preferLoudspeaker
+        this.nativePlus = nativePlus
         refreshDevices()
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            audioManager.addOnCommunicationDeviceChangedListener(Executors.newSingleThreadExecutor(), communicationDeviceChangedListener)
+            audioManager.addOnCommunicationDeviceChangedListener(context.mainExecutor, communicationDeviceChangedListener)
         }
         hasRegisteredCallbacks = true
 
@@ -139,17 +167,61 @@ class DefaultCallAudioDeviceController(
     }
 
     override fun select(device: CallAudioDevice) {
+        if (!hasRegisteredCallbacks) return
+        if (nativePlus && _devices.value.none { it.id == device.id && it.type == device.type }) return
         Timber.i("CallAudio: routing to ${device.type}")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val target = audioManager.availableCommunicationDevices.firstOrNull { it.id == device.id }
+            val target = audioManager.availableCommunicationDevices.firstOrNull {
+                it.id == device.id && (!nativePlus || it.type.toCallAudioDeviceType(nativePlus) == device.type)
+            }
             if (target == null) {
                 Timber.w("CallAudio: device ${device.id} is no longer available")
+                if (nativePlus) reconcilePlatformRoute()
                 return
             }
-            if (!audioManager.setCommunicationDevice(target)) {
+            val accepted = if (nativePlus) {
+                runCatchingExceptions { audioManager.setCommunicationDevice(target) }.getOrDefault(false)
+            } else {
+                audioManager.setCommunicationDevice(target)
+            }
+            if (!accepted) {
                 Timber.w("CallAudio: the platform refused to route to ${device.type}")
+                if (nativePlus) reconcilePlatformRoute()
                 return
             }
+            if (nativePlus) {
+                // A successful request is not confirmation that Bluetooth audio has moved yet.
+                reconcilePlatformRoute()
+                return
+            }
+        } else if (nativePlus) {
+            if (device.type == CallAudioDeviceType.BLUETOOTH) {
+                if (legacySco?.device?.id == device.id) return
+                stopLegacySco()
+                _selectedDevice.value = null
+                updateProximityWakeLock(null)
+                val request = LegacyBluetoothSco(
+                    context = context,
+                    audio = audioManager,
+                    device = device,
+                    onConnected = {
+                        _selectedDevice.value = device
+                        updateProximityWakeLock(device)
+                    },
+                    onUnavailable = {
+                        legacySco = null
+                        _selectedDevice.value = null
+                        refreshDevices()
+                        _devices.value.firstOrNull { it.type != CallAudioDeviceType.BLUETOOTH }?.let(::select)
+                    },
+                )
+                legacySco = request
+                request.start()
+                return
+            }
+            stopLegacySco()
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = device.type == CallAudioDeviceType.SPEAKER
         } else {
             @Suppress("DEPRECATION")
             when (device.type) {
@@ -177,6 +249,11 @@ class DefaultCallAudioDeviceController(
     /** False until the caller says otherwise: see [setProximityBlankingAllowed]. */
     private var isProximityBlankingAllowed = false
 
+    private fun stopLegacySco() {
+        legacySco?.stop()
+        legacySco = null
+    }
+
     override fun stop() {
         if (hasRegisteredCallbacks) {
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
@@ -189,8 +266,9 @@ class DefaultCallAudioDeviceController(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             audioManager.clearCommunicationDevice()
         } else {
+            stopLegacySco()
             @Suppress("DEPRECATION")
-            if (audioManager.isBluetoothScoOn) {
+            if (!nativePlus && audioManager.isBluetoothScoOn) {
                 audioManager.stopBluetoothSco()
                 audioManager.isBluetoothScoOn = false
             }
@@ -209,8 +287,17 @@ class DefaultCallAudioDeviceController(
         modeBeforeCall?.let { audioManager.mode = it }
         modeBeforeCall = null
         preferLoudspeaker = false
+        nativePlus = false
         _selectedDevice.value = null
         _devices.value = emptyList()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun reconcilePlatformRoute() {
+        refreshDevices()
+        val actual = audioManager.communicationDevice?.toCallAudioDevice(nativePlus)
+        _selectedDevice.value = actual
+        updateProximityWakeLock(actual)
     }
 
     private fun refreshDevices() {
@@ -221,7 +308,7 @@ class DefaultCallAudioDeviceController(
             audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter { it.isSink }
         }
         _devices.value = raw
-            .mapNotNull { it.toCallAudioDevice() }
+            .mapNotNull { it.toCallAudioDevice(nativePlus) }
             .distinctBy { it.id }
             .sortedBy { priorityOf(it.type) }
     }
@@ -273,8 +360,8 @@ class DefaultCallAudioDeviceController(
     }
 }
 
-private fun AudioDeviceInfo.toCallAudioDevice(): CallAudioDevice? {
-    val deviceType = type.toCallAudioDeviceType() ?: return null
+private fun AudioDeviceInfo.toCallAudioDevice(nativePlus: Boolean): CallAudioDevice? {
+    val deviceType = type.toCallAudioDeviceType(nativePlus) ?: return null
     return CallAudioDevice(
         id = id,
         type = deviceType,
@@ -283,8 +370,10 @@ private fun AudioDeviceInfo.toCallAudioDevice(): CallAudioDevice? {
 }
 
 /** Null for anything a call cannot sensibly come out of, which is what filters the raw device list. */
-private fun Int.toCallAudioDeviceType(): CallAudioDeviceType? = when (this) {
+internal fun Int.toCallAudioDeviceType(nativePlus: Boolean, sdk: Int = Build.VERSION.SDK_INT): CallAudioDeviceType? = when (this) {
     AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> CallAudioDeviceType.BLUETOOTH
+    AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID ->
+        if (nativePlus && sdk >= Build.VERSION_CODES.S) CallAudioDeviceType.BLUETOOTH else null
     AudioDeviceInfo.TYPE_USB_HEADSET -> CallAudioDeviceType.USB_HEADSET
     AudioDeviceInfo.TYPE_USB_DEVICE -> CallAudioDeviceType.USB_DEVICE
     AudioDeviceInfo.TYPE_USB_ACCESSORY -> CallAudioDeviceType.USB_ACCESSORY

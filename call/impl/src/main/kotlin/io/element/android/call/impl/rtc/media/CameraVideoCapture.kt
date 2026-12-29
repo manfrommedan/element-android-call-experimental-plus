@@ -52,10 +52,13 @@ internal data class PreparedCamera(
  */
 internal class CameraVideoCapture(
     private val context: Context,
+    enableEffects: Boolean = false,
     private val onFrame: (MatrixRtcVideoFrame) -> Unit = {},
 ) {
     private var eglBase: EglBase? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
+
+    @Volatile
     private var capturer: CameraVideoCapturer? = null
 
     /** Attached from a coroutine, read on the camera thread. */
@@ -77,7 +80,11 @@ internal class CameraVideoCapture(
     val isFrontFacing: Boolean get() = frontFacing.get()
 
     private val publisher = VideoFramePublisher(label = "camera", framesPerLog = FRAMES_PER_LOG, onFrame = onFrame)
-    private val effectPipeline = CameraEffectAssets.find(context)?.let { CameraEffectPipeline(context, it, publisher) }
+    private val effectPipeline = if (enableEffects) {
+        CameraEffectAssets.find(context)?.let { CameraEffectPipeline(context, it, publisher) }
+    } else {
+        null
+    }
     val effects get() = effectPipeline
 
     private val enumerator by lazy { Camera2Enumerator(context) }
@@ -167,21 +174,18 @@ internal class CameraVideoCapture(
         val switchToken = if (pipeline != null) pipeline.beginCameraSwitch() ?: return else null
         val handler = object : CameraVideoCapturer.CameraSwitchHandler {
             override fun onCameraSwitchDone(isFrontCamera: Boolean) {
-                try {
-                    frontFacing.set(isFrontCamera)
-                    camera = next
-                    val candidate = next.format.candidate
-                    // libwebrtc reopens with the previous request, which this camera may only match
-                    // by a size of another shape.
-                    val previous = current.format.candidate
-                    if (candidate.width != previous.width || candidate.height != previous.height) {
-                        cameraCapturer.changeCaptureFormat(candidate.width, candidate.height, CameraCaptureFormat.FRAME_RATE)
-                    }
-                    Timber.i("MatrixRTC: switched to the ${if (isFrontCamera) "front" else "back"} camera at ${candidate.width}x${candidate.height}")
-                    onDone(isFrontCamera)
-                } finally {
-                    if (switchToken != null) pipeline?.endCameraSwitch(switchToken)
+                if (switchToken != null && pipeline?.endCameraSwitch(switchToken) != true) return
+                if (capturer !== cameraCapturer) return
+                frontFacing.set(isFrontCamera)
+                camera = next
+                val candidate = next.format.candidate
+                // libwebrtc reopens with the previous request, which this camera may only match by a size of another shape.
+                val previous = current.format.candidate
+                if (candidate.width != previous.width || candidate.height != previous.height) {
+                    cameraCapturer.changeCaptureFormat(candidate.width, candidate.height, CameraCaptureFormat.FRAME_RATE)
                 }
+                Timber.i("MatrixRTC: switched to the ${if (isFrontCamera) "front" else "back"} camera at ${candidate.width}x${candidate.height}")
+                onDone(isFrontCamera)
             }
 
             override fun onCameraSwitchError(errorDescription: String?) {
@@ -203,12 +207,14 @@ internal class CameraVideoCapture(
      */
     fun stop() {
         effectPipeline?.stop()
-        capturer?.let { cameraCapturer ->
+        // A switch callback from this capture must not update a camera reopened after stop.
+        val previous = capturer
+        capturer = null
+        previous?.let { cameraCapturer ->
             runCatchingExceptions { cameraCapturer.stopCapture() }
                 .onFailure { Timber.w(it, "MatrixRTC: camera did not stop cleanly") }
             cameraCapturer.dispose()
         }
-        capturer = null
         surfaceTextureHelper?.dispose()
         surfaceTextureHelper = null
         eglBase?.release()

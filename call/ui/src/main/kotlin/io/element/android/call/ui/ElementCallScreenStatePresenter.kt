@@ -515,6 +515,7 @@ private fun ElementCallSnapshot?.toState(
     videoFrames = videoFrames,
     roomName = this?.roomName,
     isDm = this?.isDm == true,
+    isNativePlusEnabled = this?.callData?.isNativePlusEnabled == true,
     connectedAtElapsedMs = this?.connectedAtElapsedMs,
     tiles = tiles,
     spotlight = spotlight,

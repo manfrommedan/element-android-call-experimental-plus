@@ -28,6 +28,7 @@ import timber.log.Timber
 internal class RustMatrixRtcLocalCamera(
     context: Context,
     private val dispatchers: ElementCallDispatchers,
+    enableEffects: Boolean = false,
 ) : MatrixRtcLocalCamera {
     /**
      * One frame of slack and drop the oldest, because the camera must never wait for a renderer. A dropped frame costs a
@@ -42,7 +43,7 @@ internal class RustMatrixRtcLocalCamera(
     private val _isFrontFacing = MutableStateFlow(true)
     override val isFrontFacing: StateFlow<Boolean> = _isFrontFacing.asStateFlow()
 
-    private val capture = CameraVideoCapture(context, onFrame = { _frames.tryEmit(it) })
+    private val capture = CameraVideoCapture(context, enableEffects = enableEffects, onFrame = { _frames.tryEmit(it) })
     override val effects get() = capture.effects
 
     /** Start, stop and attach never interleave: a stop racing a start would leave the camera open with nothing to close it. */

@@ -541,7 +541,7 @@ class DefaultElementCallControllerTest {
     }
 
     @Test
-    fun `the ringback loops while it rings and stops at pickup`() = runTest {
+    fun `standard calls keep ringback without opting into extra sounds or camera effects`() = runTest {
         val rtcClient = FakeMatrixRtcClient()
         val platform = FakeElementCallPlatform()
         val controller = createController(rtcClient = rtcClient, platform = platform, roomIsDm = true)
@@ -553,6 +553,7 @@ class DefaultElementCallControllerTest {
 
         call.status.value = MatrixRtcCallStatus.Calling(callee, MatrixRtcRingPhase.Sending, MatrixRtcMediaPhase.Connecting)
         runCurrent()
+        assertThat(rtcClient.cameraEffectsRequests).containsExactly(false)
         // Not before the ring has gone out (030 R4).
         assertThat(renderer.looping).isNull()
 
@@ -563,15 +564,74 @@ class DefaultElementCallControllerTest {
         call.status.value = MatrixRtcCallStatus.Connected(sinceMs = 0L, degraded = false)
         runCurrent()
         assertThat(renderer.looping).isNull()
-        assertThat(renderer.played).containsExactly(CallSoundEffect.CONNECTED)
+        assertThat(renderer.played).doesNotContain(CallSoundEffect.CONNECTED)
         assertThat(controller.state.value).isNotNull()
+        controller.hangUp()
+        runCurrent()
+        assertThat(renderer.playedToEnd).doesNotContain(CallSoundEffect.DIRECT_CALL_ENDED)
     }
 
     @Test
-    fun `hanging up an established direct call plays the direct call end sound`() = runTest {
+    fun `cancelling Native Plus while ringing stops ringback without a connected or end cue`() = runTest {
+        val call = FakeMatrixRtcCall(A_ROOM_ID, "m.call#room")
+        call.status.value = MatrixRtcCallStatus.Calling(
+            UserId("@callee:example.org"),
+            MatrixRtcRingPhase.Ringing(0L, 90_000L),
+            MatrixRtcMediaPhase.Connecting,
+        )
+        val rtcClient = FakeMatrixRtcClient(joinResult = { Result.success(call) })
+        val platform = FakeElementCallPlatform()
+        val controller = createController(rtcClient = rtcClient, platform = platform, roomIsDm = true, nativePlus = true)
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val renderer = platform.soundEffectRenderers.single()
+        assertThat(controller.state.value?.connectedAtElapsedMs).isNull()
+        assertThat(renderer.looping).isEqualTo(CallSoundEffect.RINGBACK)
+        controller.hangUp()
+        runCurrent()
+        assertThat(renderer.looping).isNull()
+        assertThat(renderer.played).doesNotContain(CallSoundEffect.CONNECTED)
+        assertThat(renderer.playedToEnd).isEmpty()
+        assertThat(renderer.releaseCount).isEqualTo(1)
+    }
+
+    @Test
+    fun `native plus starts ringback only after sending and replaces it with one cue on answer`() = runTest {
+        val callee = UserId("@callee:example.org")
+        val call = FakeMatrixRtcCall(A_ROOM_ID, "m.call#room")
+        call.status.value = MatrixRtcCallStatus.Calling(callee, MatrixRtcRingPhase.Sending, MatrixRtcMediaPhase.Connecting)
+        val platform = FakeElementCallPlatform()
+        val controller = createController(
+            rtcClient = FakeMatrixRtcClient(joinResult = { Result.success(call) }),
+            platform = platform,
+            roomIsDm = true,
+            nativePlus = true,
+        )
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val renderer = platform.soundEffectRenderers.single()
+        assertThat(renderer.looping).isNull()
+        call.status.value = MatrixRtcCallStatus.Calling(callee, MatrixRtcRingPhase.Ringing(0L, 90_000L), MatrixRtcMediaPhase.Connecting)
+        runCurrent()
+        assertThat(renderer.looping).isEqualTo(CallSoundEffect.RINGBACK)
+        assertThat(renderer.played).isEmpty()
+        call.status.value = MatrixRtcCallStatus.Connected(0L, degraded = false)
+        runCurrent()
+        assertThat(renderer.looping).isNull()
+        call.status.value = MatrixRtcCallStatus.Connected(1L, degraded = false)
+        runCurrent()
+        assertThat(renderer.played).containsExactly(CallSoundEffect.CONNECTED)
+        controller.hangUp()
+        runCurrent()
+        assertThat(renderer.playedToEnd).containsExactly(CallSoundEffect.DIRECT_CALL_ENDED)
+    }
+
+    @Test
+    fun `native plus plays connection and end sounds for an established direct call`() = runTest {
         val rtcClient = FakeMatrixRtcClient()
         val platform = FakeElementCallPlatform()
-        val controller = createController(rtcClient = rtcClient, platform = platform, roomIsDm = true)
+        val controller = createController(rtcClient = rtcClient, platform = platform, roomIsDm = true, nativePlus = true)
+        assertThat(rtcClient.cameraEffectsRequests).containsExactly(true)
         controller.setMicrophonePermissionGranted(true)
         runCurrent()
         rtcClient.lastCall!!.status.value = MatrixRtcCallStatus.Connected(sinceMs = 0L, degraded = false)
@@ -580,10 +640,45 @@ class DefaultElementCallControllerTest {
         controller.hangUp()
         runCurrent()
 
-        assertThat(platform.soundEffectRenderers.single().playedToEnd).containsExactly(CallSoundEffect.DIRECT_CALL_ENDED)
+        val renderer = platform.soundEffectRenderers.single()
+        assertThat(renderer.played).containsExactly(CallSoundEffect.CONNECTED)
+        assertThat(renderer.playedToEnd).containsExactly(CallSoundEffect.DIRECT_CALL_ENDED)
     }
 
     /** 030 R25: the screen closes at once, and the call's audio goes only once the sound has played. */
+    @Test
+    fun `cancellation during the end sound still releases audio and reports the end exactly once`() = runTest {
+        val rtcClient = FakeMatrixRtcClient()
+        val platform = FakeElementCallPlatform()
+        val devices = FakeCallAudioDeviceController()
+        val listener = FakeElementCallLifecycleListener()
+        var focusReleases = 0
+        val controller = createController(
+            rtcClient = rtcClient,
+            platform = platform,
+            audioDeviceController = devices,
+            audioFocus = FakeAudioFocus(requestAudioFocusResult = {}, releaseAudioFocusResult = { focusReleases++ }),
+            lifecycleListener = listener,
+            roomIsDm = true,
+            nativePlus = true,
+        )
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val renderer = platform.soundEffectRenderers.single()
+        val gate = CompletableDeferred<Unit>()
+        renderer.endSoundGate = gate
+        rtcClient.lastCall!!.status.value = MatrixRtcCallStatus.Ended(MatrixRtcCallEnd.Declined)
+        runCurrent()
+        assertThat(renderer.playedToEnd).containsExactly(CallSoundEffect.DECLINED)
+        gate.cancel()
+        runCurrent()
+        assertThat(renderer.releaseCount).isEqualTo(1)
+        assertThat(devices.stopCount).isEqualTo(1)
+        assertThat(focusReleases).isEqualTo(1)
+        assertThat(platform.stopForegroundServiceCount).isEqualTo(1)
+        assertThat(listener.endReasons).containsExactly(ElementCallEndReason.DECLINED)
+    }
+
     @Test
     fun `a decline closes the screen, then plays its sound to the end before the audio is released`() = runTest {
         val rtcClient = FakeMatrixRtcClient()
@@ -1565,6 +1660,41 @@ class DefaultElementCallControllerTest {
      * again after saying yes would be a strange reward for granting it.
      */
     @Test
+    fun `native plus keeps the headset and media session through camera refusal and a voice to video round trip`() = runTest {
+        val headset = aBluetoothHeadset()
+        val devices = FakeCallAudioDeviceController(initialDevices = listOf(headset, anEarpiece(), aSpeaker()))
+        val rtcClient = FakeMatrixRtcClient()
+        val controller = createController(rtcClient = rtcClient, audioDeviceController = devices, roomIsDm = true, nativePlus = true)
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val call = requireNotNull(rtcClient.lastCall)
+        val session = requireNotNull(call.lastMediaSession)
+        val routes = devices.selections.toList()
+        assertThat(controller.state.value?.selectedAudioDevice).isEqualTo(headset)
+
+        controller.setCameraPermissionGranted(false)
+        runCurrent()
+        assertThat(controller.state.value?.isCameraPermissionRefused).isTrue()
+        assertThat(controller.state.value?.isCameraEnabled).isFalse()
+        assertThat(session.cameraEnabledCalls).isEmpty()
+        controller.setCameraPermissionGranted(true)
+        runCurrent()
+        assertThat(controller.state.value?.isCameraEnabled).isTrue()
+        assertThat(controller.state.value?.selectedAudioDevice).isEqualTo(headset)
+        controller.setCameraEnabled(false)
+        runCurrent()
+        assertThat(controller.state.value?.isCameraEnabled).isFalse()
+        assertThat(controller.state.value?.selectedAudioDevice).isEqualTo(headset)
+        assertThat(devices.selections).containsExactlyElementsIn(routes).inOrder()
+        assertThat(devices.startCount).isEqualTo(1)
+        assertThat(call.connectMediaCount).isEqualTo(1)
+        assertThat(session.cameraEnabledCalls).containsExactly(true, false).inOrder()
+        controller.hangUp()
+        runCurrent()
+        assertThat(devices.stopCount).isEqualTo(1)
+    }
+
+    @Test
     fun `granting the camera permission turns the camera on`() = runTest {
         val rtcClient = FakeMatrixRtcClient()
         val controller = createController(rtcClient = rtcClient)
@@ -2322,6 +2452,7 @@ class DefaultElementCallControllerTest {
         isStartingCall: Boolean = true,
         ringLifetime: Duration? = null,
         roomIsDm: Boolean? = false,
+        nativePlus: Boolean = false,
         roomContextProvider: FakeElementCallRoomContextProvider = FakeElementCallRoomContextProvider(
             roomContext = roomIsDm?.let { ElementCallRoomContext(displayName = "A room", isDm = it, members = emptyMap()) },
         ),
@@ -2356,6 +2487,7 @@ class DefaultElementCallControllerTest {
                 intent = isAudioCall?.let { if (it) MatrixRtcCallIntent.AUDIO else MatrixRtcCallIntent.VIDEO },
                 isStartingCall = isStartingCall,
                 isDm = roomIsDm == true,
+                isNativePlusEnabled = nativePlus,
                 skipsLobby = true,
             )
         )

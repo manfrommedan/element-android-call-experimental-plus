@@ -94,6 +94,11 @@ internal fun CameraEffectsWindow(
     isFloating: Boolean,
     content: @Composable () -> Unit,
 ) {
+    val effects = controller.cameraEffects
+    if (effects == null) {
+        content()
+        return
+    }
     val preview by remember(controller) {
         controller.state.map { call ->
             val connection = call?.connection
@@ -102,7 +107,6 @@ internal fun CameraEffectsWindow(
             call?.takeIf { canPreview && it.isMaximized && it.isCameraEnabled && it.isCameraPermissionGranted }?.isFrontCamera
         }.distinctUntilChanged()
     }.collectAsState(initial = null)
-    val effects = controller.cameraEffects
     val scope = rememberCoroutineScope()
     var pendingPhoto by remember { mutableStateOf<PendingBackgroundPhoto?>(null) }
     var showPicker by remember(effects) { mutableStateOf(false) }
@@ -113,20 +117,19 @@ internal fun CameraEffectsWindow(
         if (isFloating) showPicker = false
     }
     LaunchedEffect(effects, showPicker, isBusy) {
-        if (showPicker && !isBusy && effects != null) gallery = effects.savedPhotos()
+        if (showPicker && !isBusy) gallery = effects.savedPhotos()
     }
     val photoPicker = rememberLauncherForActivityResult(CallBackgroundPhotoPicker) { uri ->
         val request = pendingPhoto
         pendingPhoto = null
         if (request != null && request.effects === controller.cameraEffects) {
+            showPicker = !isFloating
             if (request.save) {
-                showPicker = true
                 if (uri != null) {
                     isBusy = true
                     scope.launch {
                         try {
                             if (!request.effects.savePhoto(uri.toString())) error = R.string.element_call_camera_effect_gallery_save_failed_android
-                            gallery = request.effects.savedPhotos()
                         } finally {
                             isBusy = false
                         }
@@ -134,12 +137,11 @@ internal fun CameraEffectsWindow(
                 }
             } else if (uri != null) {
                 request.effects.selectPhoto(uri.toString())
-                showPicker = true
             }
         }
     }
     fun pickPhoto(save: Boolean) {
-        if (effects == null || pendingPhoto != null) return
+        if (pendingPhoto != null) return
         pendingPhoto = PendingBackgroundPhoto(effects, save)
         error = null
         try {
@@ -153,7 +155,7 @@ internal fun CameraEffectsWindow(
     Box(Modifier.fillMaxSize()) {
         content()
         val isFrontCamera = preview
-        if (isFrontCamera != null && !isFloating && effects != null) {
+        if (isFrontCamera != null && !isFloating) {
             val state by effects.state.collectAsState()
             val label = when (state.status) {
                 MatrixRtcCameraEffectStatus.UNAVAILABLE -> R.string.element_call_camera_effect_unavailable_android
@@ -247,7 +249,6 @@ internal fun CameraEffectsWindow(
                                                 effects.selectSavedPhoto(background.id)
                                             }
                                             if (!succeeded) error = R.string.element_call_camera_effect_gallery_action_failed_android
-                                            gallery = effects.savedPhotos()
                                         } finally {
                                             isBusy = false
                                         }

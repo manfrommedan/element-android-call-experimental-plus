@@ -364,7 +364,7 @@ internal class DefaultElementCallController(
     /** The attempt's camera, from the lobby into the call (045 R49): created at [startCall], stopped in [endCall] and in [fail]. */
     private var camera: MatrixRtcLocalCamera? = null
     private val attemptCamera = MutableStateFlow<MatrixRtcLocalCamera?>(null)
-    override val cameraEffects get() = attemptCamera.value?.effects
+    override val cameraEffects get() = if (_state.value?.callData?.isNativePlusEnabled == true) attemptCamera.value?.effects else null
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override val ownCameraFrames: Flow<MatrixRtcVideoFrame> = attemptCamera.flatMapLatest { it?.frames ?: emptyFlow() }
@@ -418,7 +418,7 @@ internal class DefaultElementCallController(
                 }
                 val showsLobby = callData.showsLobby
                 Timber.i("ElementCall: call requested for ${callData.roomId}, ${if (showsLobby) "in a lobby" else "without a lobby"}")
-                val camera = rtcClient.camera()
+                val camera = rtcClient.camera(enableEffects = callData.isNativePlusEnabled)
                 this@DefaultElementCallController.camera = camera
                 attemptCamera.value = camera
                 isFromLobby = showsLobby
@@ -471,10 +471,10 @@ internal class DefaultElementCallController(
     }
 
     /** The outputs, listed and routed, into the snapshot until the call ends. */
-    private fun startAudioDevices(preferLoudspeaker: Boolean) {
+    private fun startAudioDevices(preferLoudspeaker: Boolean, nativePlus: Boolean) {
         if (hasStartedAudioDevices) return
         hasStartedAudioDevices = true
-        audioDeviceController.start(preferLoudspeaker = preferLoudspeaker)
+        audioDeviceController.start(preferLoudspeaker = preferLoudspeaker, nativePlus = nativePlus)
         // Observed rather than echoed back from selectAudioDevice, because the route also changes
         // without us asking: a headset is unplugged, or the platform overrides the choice.
         audioDevicesJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -1044,10 +1044,13 @@ internal class DefaultElementCallController(
         // ringback plays through the call's audio (030 R24), on whatever output the picker shows.
         joinLeaveSoundPolicy = JoinLeaveSoundPolicy(options.participantCapForJoinLeaveSounds)
         raisedHandSoundPolicy = RaisedHandSoundPolicy()
-        soundEffectRenderer = platform.createCallSoundEffectRenderer(preferences.value.soundEffectsVolume)
+        soundEffectRenderer = platform.createCallSoundEffectRenderer(
+            volume = preferences.value.soundEffectsVolume,
+            directFeedback = callData.hasDirectFeedback,
+        )
         // A video call is looked at, not held to an ear, so it starts on the loudspeaker; a headset still wins over both
         // built-in outputs when one is connected. Video as settled, never the camera's state (045 R54).
-        startAudioDevices(preferLoudspeaker = intent == MatrixRtcCallIntent.VIDEO)
+        startAudioDevices(preferLoudspeaker = intent == MatrixRtcCallIntent.VIDEO, nativePlus = callData.isNativePlusEnabled)
 
         coroutineScope {
             val joinObservers = startJoinObservers(joined, attempt)
@@ -1157,7 +1160,7 @@ internal class DefaultElementCallController(
      * over; a DM's ring and the end it brings included.
      */
     private fun CoroutineScope.observeStatus(rtcCall: MatrixRtcCall, attempt: ElementCallAnalyticsReporter): Job = launch(start = CoroutineStart.UNDISPATCHED) {
-        val feedbackRenderer = soundEffectRenderer?.takeIf { _state.value?.isDm == true }
+        val feedbackRenderer = soundEffectRenderer?.takeIf { _state.value?.callData?.hasDirectFeedback == true }
         val feedbackStatus = feedbackRenderer?.let { MutableStateFlow<MatrixRtcCallStatus>(MatrixRtcCallStatus.Connecting) }
         if (feedbackRenderer != null && feedbackStatus != null) {
             launch { playDirectCallFeedback(feedbackStatus, feedbackRenderer::playFeedback) }
@@ -1358,7 +1361,7 @@ internal class DefaultElementCallController(
             joinLeaveSoundPolicy?.silence()
             raisedHandSoundPolicy?.silence()
             endedCallData = _state.value?.callData
-            wasConnectedDirectCall = _state.value?.let { it.isDm && it.connectedAtElapsedMs != null } == true
+            wasConnectedDirectCall = endedCallData?.hasDirectFeedback == true && _state.value?.connectedAtElapsedMs != null
             // Before any teardown (044 R13, C3). An end the core already reported has made these no-ops; one it has set but
             // the status observer has not reached yet is still the core's.
             reporter?.callOver(coreEnd = (rtcCall?.status?.value as? MatrixRtcCallStatus.Ended)?.reason)
@@ -1399,7 +1402,7 @@ internal class DefaultElementCallController(
             call = null
             joinLeaveSoundPolicy = null
             raisedHandSoundPolicy = null
-            soundEffectRenderer?.stopLoop()
+            releaseResource("ringback") { soundEffectRenderer?.stopLoop() }
             endingSoundEffectRenderer = soundEffectRenderer
             soundEffectRenderer = null
             // The next call's screen declares afresh; a window from this one would be about tiles
@@ -1411,37 +1414,47 @@ internal class DefaultElementCallController(
             _state.value = null
         }
 
-        // Not left to the GC: a camera torn down from recents would otherwise stay open, light on, until the process died.
-        endingCamera?.stop()
-        // Outside the lock: leaving talks to the homeserver, and holding the lock across it would
-        // block a start for the next call behind a network round trip.
-        leavingCall?.disconnect()
-        leavingCall?.close()
-        // Read before leaving, which ends it as Left: any other end is one the core has already left on.
-        val coreEnd = (leavingRtcCall?.status?.value as? MatrixRtcCallStatus.Ended)?.reason
-        if (leavingRtcCall != null) {
-            if (leave && coreEnd == null) leavingRtcCall.leave(MatrixRtcLeaveReason(code = HANGUP_REASON))
-            leavingRtcCall.close()
+        var coreEnd: MatrixRtcCallEnd? = null
+        try {
+            releaseResource("camera") { endingCamera?.stop() }
+            // Leave outside the mutex: another call must not wait on a network round trip.
+            try {
+                try {
+                    releaseResource("media disconnect") { leavingCall?.disconnect()?.getOrThrow() }
+                } finally {
+                    releaseResource("media session") { leavingCall?.close() }
+                }
+                coreEnd = (leavingRtcCall?.status?.value as? MatrixRtcCallStatus.Ended)?.reason
+                if (leave && coreEnd == null) {
+                    releaseResource("membership") { leavingRtcCall?.leave(MatrixRtcLeaveReason(code = HANGUP_REASON))?.getOrThrow() }
+                }
+            } finally {
+                releaseResource("RTC call") { leavingRtcCall?.close() }
+                releaseResource("room") { leavingRoom?.shutdown() }
+            }
+            // Play to the end before releasing audio (030 R25), unless another call owns it.
+            val endedNormally = coreEnd == MatrixRtcCallEnd.Left || coreEnd == MatrixRtcCallEnd.OthersLeft || coreEnd == null && leave
+            val endSound = coreEnd?.endSound() ?: CallSoundEffect.DIRECT_CALL_ENDED.takeIf { wasConnectedDirectCall && endedNormally }
+            if (endSound != null && mutex.withLock { _state.value == null }) {
+                releaseResource("end sound") { endingSoundEffectRenderer?.playToEnd(endSound) }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                releaseResource("sound renderer") { endingSoundEffectRenderer?.release() }
+                mutex.withLock {
+                    if (_state.value == null) {
+                        if (startedAudioDevices) releaseResource("audio devices") { audioDeviceController.stop() }
+                        if (heldAudioFocus) releaseResource("audio focus") { audioFocus.releaseAudioFocus() }
+                        if (startedForegroundService) releaseResource("service") { platform.stopForegroundService() }
+                    }
+                }
+                if (wasCallStartedReported) lifecycleListener.onCallEnded(endedCallData, coreEnd?.toEndReason() ?: ElementCallEndReason.LEFT)
+            }
         }
-        // Last: the leave goes through the room.
-        leavingRoom?.shutdown()
+    }
 
-        // The screen has closed already; the sound plays to its end before the call's audio goes (030 R25).
-        val endedNormally = coreEnd == MatrixRtcCallEnd.Left || coreEnd == MatrixRtcCallEnd.OthersLeft || coreEnd == null && leave
-        val endSound = coreEnd?.endSound() ?: CallSoundEffect.DIRECT_CALL_ENDED.takeIf { wasConnectedDirectCall && endedNormally }
-        if (endSound != null && mutex.withLock { _state.value == null }) endingSoundEffectRenderer?.playToEnd(endSound)
-        endingSoundEffectRenderer?.release()
-        val isNextCallRunning = mutex.withLock { _state.value != null }
-        // A call started while the sound played holds the route, the focus and the service now.
-        // Only what this attempt took: a lobby closed before Join started no service and told the host nothing (045 R46).
-        if (!isNextCallRunning) {
-            if (startedAudioDevices) audioDeviceController.stop()
-            if (heldAudioFocus) audioFocus.releaseAudioFocus()
-            if (startedForegroundService) platform.stopForegroundService()
-        }
-        // Clears the host's active call, and stops a ring that never got answered - hanging up from
-        // the call screen while the far end is still ringing us is a real sequence, not a hypothetical.
-        if (wasCallStartedReported) lifecycleListener.onCallEnded(endedCallData, coreEnd?.toEndReason() ?: ElementCallEndReason.LEFT)
+    private inline fun releaseResource(name: String, release: () -> Unit) {
+        runCatchingExceptions(release).onFailure { Timber.w("ElementCall: failed to release %s", name) }
     }
 
     internal companion object {
@@ -1492,6 +1505,8 @@ internal class DefaultElementCallController(
 }
 
 private data class VideoStreamKey(val memberId: String, val kind: MatrixRtcStreamKind)
+
+private val ElementCallData.hasDirectFeedback: Boolean get() = isNativePlusEnabled && isDm
 
 private fun MatrixRtcCallEnd.endSound(): CallSoundEffect? = when (this) {
     MatrixRtcCallEnd.Declined -> CallSoundEffect.DECLINED

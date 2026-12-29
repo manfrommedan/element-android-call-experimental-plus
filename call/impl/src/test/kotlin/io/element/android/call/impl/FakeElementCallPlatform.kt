@@ -61,7 +61,7 @@ internal class FakeElementCallPlatform(
     /** Every renderer handed out, one per call. */
     val soundEffectRenderers = mutableListOf<FakeCallSoundEffectRenderer>()
 
-    override fun createCallSoundEffectRenderer(volume: Float): CallSoundEffectRenderer =
+    override fun createCallSoundEffectRenderer(volume: Float, directFeedback: Boolean): CallSoundEffectRenderer =
         FakeCallSoundEffectRenderer(volume).also { soundEffectRenderers += it }
 
     override fun reactionSpread(): Duration = reactionSpread

@@ -89,6 +89,13 @@ class FakeMatrixRtcClient(
 
     override fun camera(): MatrixRtcLocalCamera = newCamera().also { cameras += it }
 
+    val cameraEffectsRequests = mutableListOf<Boolean>()
+
+    override fun camera(enableEffects: Boolean): MatrixRtcLocalCamera {
+        cameraEffectsRequests += enableEffects
+        return camera()
+    }
+
     /** What [signallingHealth] reports; set it to move the homeserver in and out of reach. */
     val signalling = MutableStateFlow<MatrixRtcSignallingHealth>(MatrixRtcSignallingHealth.Reachable)
 

@@ -230,7 +230,7 @@ internal fun CallStage(
         val ownInput = ownTile?.let {
             OwnTileInput(it.tileId, hasVideo = state.videoFrames[it.tileId] != null, videoAspect = ownVideoAspect, corner = state.ownTileCorner)
         }
-        val swapPeer = if (chosen == CallStageArrangement.SmallCall &&
+        val swapPeer = if (state.isNativePlusEnabled && chosen == CallStageArrangement.SmallCall &&
             state.connection == ElementCallConnection.Connected && state.isDm && !state.isScreenSharing
         ) {
             SmallCallLayout.swappableRemote(state.tiles, state.videoFrames.keys)
@@ -590,7 +590,12 @@ internal fun CallStage(
         val currentFloatingRect by rememberUpdatedState(layout.floating?.rect ?: Rect.Zero)
         val currentStage by rememberUpdatedState(Rect(0f, -gridTop, width, height))
         val currentArea by rememberUpdatedState(floatingArea)
-        val overlayIds = if (fullscreenId == null && !state.isLeavingForPictureInPicture) listOfNotNull(ownId, floatingId).distinct() else emptyList()
+        val overlayIds = when {
+            fullscreenId != null -> emptyList()
+            !state.isNativePlusEnabled -> listOfNotNull(ownId)
+            state.isLeavingForPictureInPicture -> emptyList()
+            else -> listOfNotNull(ownId, floatingId).distinct()
+        }
         overlayIds.forEach { id ->
             val slot = lastSlots[id] ?: return@forEach
             val isFloating = id == floatingId
@@ -629,10 +634,10 @@ internal fun CallStage(
                         )
                     }
                     if (showsSwitch) {
-                        val isFullBleed = slot.appearance == CallTileAppearance.FullBleed
+                        val isFullBleed = state.isNativePlusEnabled && slot.appearance == CallTileAppearance.FullBleed
                         val endPadding = when {
                             isFullBleed -> 8.dp + floatingInsets.right
-                            isFloating -> 4.dp
+                            isFloating && state.isNativePlusEnabled -> 4.dp
                             else -> 8.dp
                         }
                         CameraTileButton(

@@ -33,6 +33,8 @@ data class ElementCallData(
     val isDm: Boolean,
     /** Go straight in: the host has run its own pre-call screen (045 R5). Ignored in a DM, which never shows the lobby. */
     val skipsLobby: Boolean = false,
+    /** Opt in for this attempt only, including its lobby. Never switch camera processing mid-call. */
+    val isNativePlusEnabled: Boolean = false,
 ) {
     /** Whether the call opens on the lobby (045 R1-R3, R5). */
     val showsLobby: Boolean get() = !isDm && !skipsLobby

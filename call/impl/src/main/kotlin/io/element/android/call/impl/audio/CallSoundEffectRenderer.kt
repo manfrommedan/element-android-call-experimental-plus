@@ -23,16 +23,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 
-internal enum class CallSoundEffect(@RawRes val resId: Int) {
+internal enum class CallSoundEffect(@RawRes val resId: Int, val requiresDirectFeedback: Boolean = false) {
     JOIN(R.raw.element_call_join_call),
     LEAVE(R.raw.element_call_left_call),
     RAISE_HAND(R.raw.element_call_raise_hand),
     RINGBACK(R.raw.element_call_ringtone),
     DECLINED(R.raw.element_call_call_declined),
     TIMEOUT(R.raw.element_call_call_timeout),
-    CONNECTED(R.raw.element_call_voice_connected),
-    RECONNECTING(R.raw.element_call_voice_reconnecting),
-    DIRECT_CALL_ENDED(R.raw.element_call_voice_left),
+    CONNECTED(R.raw.element_call_voice_connected, requiresDirectFeedback = true),
+    RECONNECTING(R.raw.element_call_voice_reconnecting, requiresDirectFeedback = true),
+    DIRECT_CALL_ENDED(R.raw.element_call_voice_left, requiresDirectFeedback = true),
 }
 
 /** Web's sound for a reaction without one of its own, and the volume sample. */
@@ -75,6 +75,7 @@ internal interface CallSoundEffectRenderer {
 internal class DefaultCallSoundEffectRenderer(
     private val context: Context,
     volume: Float,
+    private val directFeedback: Boolean = false,
 ) : CallSoundEffectRenderer {
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -112,7 +113,9 @@ internal class DefaultCallSoundEffectRenderer(
         }
     }
 
-    private val soundIds = CallSoundEffect.entries.associateWith { soundPool.load(context, it.resId, 1) }
+    private val soundIds = CallSoundEffect.entries
+        .filter { directFeedback || !it.requiresDirectFeedback }
+        .associateWith { soundPool.load(context, it.resId, 1) }
     private val reactionSoundIds = REACTION_SOUNDS.mapValues { (_, sound) -> reactionPool.load(context, sound.resId, 1) }
     private val durationsMs = mutableMapOf<Int, Long>()
 
@@ -161,6 +164,11 @@ internal class DefaultCallSoundEffectRenderer(
     }
 
     override suspend fun playToEnd(sound: CallSoundEffect) {
+        if (!directFeedback) {
+            play(sound)
+            delay(durationMs(sound.resId))
+            return
+        }
         val duration = synchronized(this) {
             if (volume > 0f && playEffect(sound)) durationMs(sound.resId) else 0L
         }

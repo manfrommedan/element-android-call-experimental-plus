@@ -72,7 +72,9 @@ internal class RustMatrixRtcClient(
         )
     }
 
-    override fun camera(): MatrixRtcLocalCamera = RustMatrixRtcLocalCamera(context, dispatchers)
+    override fun camera(): MatrixRtcLocalCamera = camera(enableEffects = false)
+
+    override fun camera(enableEffects: Boolean): MatrixRtcLocalCamera = RustMatrixRtcLocalCamera(context, dispatchers, enableEffects)
 
     override fun signallingHealth(): Flow<MatrixRtcSignallingHealth> = flow {
         val subscription = withContext(ffiDispatcher) { rtcClient().subscribeSignallingHealth() }
