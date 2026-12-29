@@ -27,6 +27,7 @@ enum class MatrixRtcCameraEffectStatus {
 data class MatrixRtcCameraEffectState(
     val effect: MatrixRtcCameraEffect,
     val status: MatrixRtcCameraEffectStatus,
+    val savedPhotoId: String?,
 )
 
 /** An app-private copy. The path is for rendering a thumbnail, not for sharing. */
@@ -39,6 +40,9 @@ interface MatrixRtcCameraEffects {
     val savedPhotoLimit: Int
 
     fun select(effect: MatrixRtcCameraEffect)
+
+    /** The bundled image used by this background, if it has one. */
+    fun previewAssetPath(effect: MatrixRtcCameraEffect): String?
 
     /** A content URI the caller explicitly picked for this call. */
     fun selectPhoto(uri: String)

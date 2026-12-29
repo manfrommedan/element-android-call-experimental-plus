@@ -60,7 +60,7 @@ internal class CameraEffectPipeline(
 ) : MatrixRtcCameraEffects {
     override val choices = listOf(MatrixRtcCameraEffect.NONE, MatrixRtcCameraEffect.BLUR) + assets.backgrounds.keys
     override val savedPhotoLimit = CameraBackgroundGallery.MAX_PHOTOS
-    private val mutableState = MutableStateFlow(MatrixRtcCameraEffectState(MatrixRtcCameraEffect.NONE, MatrixRtcCameraEffectStatus.OFF))
+    private val mutableState = MutableStateFlow(MatrixRtcCameraEffectState(MatrixRtcCameraEffect.NONE, MatrixRtcCameraEffectStatus.OFF, null))
     override val state = mutableState.asStateFlow()
     private val lock = Any()
     private var running = false
@@ -72,6 +72,8 @@ internal class CameraEffectPipeline(
     private var lastTimestampUs: Long? = null
     private var photo: Uri? = null
     private val gallery by lazy { CameraBackgroundGallery(File(context.noBackupFilesDir, "element-call-backgrounds")) }
+
+    override fun previewAssetPath(effect: MatrixRtcCameraEffect): String? = assets.backgrounds[effect]
 
     override fun select(effect: MatrixRtcCameraEffect) = synchronized(lock) {
         if (effect !in choices) return@synchronized
@@ -129,7 +131,8 @@ internal class CameraEffectPipeline(
         lastTimestampUs = null
         processingFailed = false
         val status = if (effect == MatrixRtcCameraEffect.NONE) MatrixRtcCameraEffectStatus.OFF else MatrixRtcCameraEffectStatus.APPLYING
-        mutableState.value = MatrixRtcCameraEffectState(effect, status)
+        val savedPhotoId = photo?.takeIf { it.scheme == "file" }?.lastPathSegment?.removeSuffix(".jpg")
+        mutableState.value = MatrixRtcCameraEffectState(effect, status, savedPhotoId)
         if (effect == MatrixRtcCameraEffect.NONE) releaseWorker()
     }
 
@@ -206,9 +209,8 @@ internal class CameraEffectPipeline(
                     if (running && frameGeneration == generation) {
                         if (ready) publisher.publish(frameTrack, packed)
                         processingFailed = failed
-                        mutableState.value = MatrixRtcCameraEffectState(
-                            effect,
-                            if (ready) MatrixRtcCameraEffectStatus.ACTIVE else MatrixRtcCameraEffectStatus.UNAVAILABLE,
+                        mutableState.value = mutableState.value.copy(
+                            status = if (ready) MatrixRtcCameraEffectStatus.ACTIVE else MatrixRtcCameraEffectStatus.UNAVAILABLE,
                         )
                         if (failed) releaseWorker()
                     }
