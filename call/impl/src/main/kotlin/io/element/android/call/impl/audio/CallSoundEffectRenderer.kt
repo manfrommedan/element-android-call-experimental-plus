@@ -15,7 +15,12 @@ import android.os.SystemClock
 import androidx.annotation.RawRes
 import io.element.android.call.impl.R
 import io.element.android.call.impl.util.runCatchingExceptions
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 
 internal enum class CallSoundEffect(@RawRes val resId: Int) {
@@ -25,6 +30,9 @@ internal enum class CallSoundEffect(@RawRes val resId: Int) {
     RINGBACK(R.raw.element_call_ringtone),
     DECLINED(R.raw.element_call_call_declined),
     TIMEOUT(R.raw.element_call_call_timeout),
+    CONNECTED(R.raw.element_call_voice_connected),
+    RECONNECTING(R.raw.element_call_voice_reconnecting),
+    DIRECT_CALL_ENDED(R.raw.element_call_voice_left),
 }
 
 /** Web's sound for a reaction without one of its own, and the volume sample. */
@@ -33,6 +41,12 @@ internal const val GENERIC_REACTION_SOUND = "generic"
 /** Plays the call's sound effects over the call's own audio. One per call, released when it ends. */
 internal interface CallSoundEffectRenderer {
     fun play(sound: CallSoundEffect)
+
+    /** Wait briefly for preload without queuing a cue past a state change. */
+    suspend fun playFeedback(sound: CallSoundEffect): Boolean {
+        play(sound)
+        return true
+    }
 
     /** Loops [sound] back to back until [stopLoop]; already looping, it carries on. */
     fun startLoop(sound: CallSoundEffect)
@@ -72,7 +86,7 @@ internal class DefaultCallSoundEffectRenderer(
     private val reactionPool = SoundPool.Builder().setMaxStreams(ReactionSoundPolicy.MAXIMUM_PLAYING + 2).setAudioAttributes(attributes).build()
     private val reactionPolicy = ReactionSoundPolicy()
 
-    private val loaded = mutableSetOf<Int>()
+    private val loaded = MutableStateFlow(emptySet<Int>())
     private var loop: CallSoundEffect? = null
     private var loopStreamId = 0
     private var volume = volume.coerceIn(0f, 1f)
@@ -91,7 +105,7 @@ internal class DefaultCallSoundEffectRenderer(
         soundPool.setOnLoadCompleteListener { _, soundId, status ->
             if (status != 0) return@setOnLoadCompleteListener
             synchronized(this) {
-                loaded += soundId
+                loaded.value += soundId
                 val pending = loop
                 if (pending != null && loopStreamId == 0 && soundIds[pending] == soundId) playLoop(pending)
             }
@@ -104,14 +118,26 @@ internal class DefaultCallSoundEffectRenderer(
 
     @Synchronized
     override fun play(sound: CallSoundEffect) {
+        playEffect(sound)
+    }
+
+    override suspend fun playFeedback(sound: CallSoundEffect): Boolean {
+        val id = soundIds.getValue(sound)
+        withTimeoutOrNull(FEEDBACK_LOAD_WAIT_MS) { loaded.first { id in it } } ?: return false
+        currentCoroutineContext().ensureActive()
+        return synchronized(this) { volume > 0f && playEffect(sound) }
+    }
+
+    private fun playEffect(sound: CallSoundEffect): Boolean {
         val streamId = soundPool.play(soundIds.getValue(sound), volume, volume, 1, 0, 1f)
         if (streamId == 0) {
             Timber.w("ElementCall: $sound sound not played, not loaded yet")
-            return
+            return false
         }
         val now = SystemClock.elapsedRealtime()
         effectStreams.removeAll { it.endsAtMs <= now }
         effectStreams += LiveStream(streamId, now + durationMs(sound.resId), gain = 1f)
+        return true
     }
 
     @Synchronized
@@ -119,7 +145,7 @@ internal class DefaultCallSoundEffectRenderer(
         if (loop == sound) return
         stopLoop()
         loop = sound
-        if (soundIds.getValue(sound) in loaded) playLoop(sound)
+        if (soundIds.getValue(sound) in loaded.value) playLoop(sound)
     }
 
     @Synchronized
@@ -135,8 +161,10 @@ internal class DefaultCallSoundEffectRenderer(
     }
 
     override suspend fun playToEnd(sound: CallSoundEffect) {
-        play(sound)
-        delay(durationMs(sound.resId))
+        val duration = synchronized(this) {
+            if (volume > 0f && playEffect(sound)) durationMs(sound.resId) else 0L
+        }
+        delay(duration)
     }
 
     @Synchronized
@@ -196,6 +224,7 @@ internal class DefaultCallSoundEffectRenderer(
         /** Half the call's volume, web's default (030 R24). */
         const val RINGBACK_VOLUME = 0.5f
         const val LOOP_FOREVER = -1
+        const val FEEDBACK_LOAD_WAIT_MS = 400L
 
         /** Longer than any of web's end sounds, for a file the platform cannot measure. */
         const val FALLBACK_DURATION_MS = 3_000L

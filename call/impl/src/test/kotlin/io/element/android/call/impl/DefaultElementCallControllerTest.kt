@@ -563,7 +563,24 @@ class DefaultElementCallControllerTest {
         call.status.value = MatrixRtcCallStatus.Connected(sinceMs = 0L, degraded = false)
         runCurrent()
         assertThat(renderer.looping).isNull()
+        assertThat(renderer.played).containsExactly(CallSoundEffect.CONNECTED)
         assertThat(controller.state.value).isNotNull()
+    }
+
+    @Test
+    fun `hanging up an established direct call plays the direct call end sound`() = runTest {
+        val rtcClient = FakeMatrixRtcClient()
+        val platform = FakeElementCallPlatform()
+        val controller = createController(rtcClient = rtcClient, platform = platform, roomIsDm = true)
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        rtcClient.lastCall!!.status.value = MatrixRtcCallStatus.Connected(sinceMs = 0L, degraded = false)
+        runCurrent()
+
+        controller.hangUp()
+        runCurrent()
+
+        assertThat(platform.soundEffectRenderers.single().playedToEnd).containsExactly(CallSoundEffect.DIRECT_CALL_ENDED)
     }
 
     /** 030 R25: the screen closes at once, and the call's audio goes only once the sound has played. */

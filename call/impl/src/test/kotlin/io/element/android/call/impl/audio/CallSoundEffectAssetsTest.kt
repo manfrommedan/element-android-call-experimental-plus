@@ -37,6 +37,13 @@ class CallSoundEffectAssetsTest {
     }
 
     @Test
+    fun `the direct call feedback sounds match the Element Call Plus assets`() {
+        assertThat(sha256("element_call_voice_connected.mp3")).isEqualTo("c6d4091b3eacc35b17f2c38d1d73aa9d3bf350cac44ed9071b503a1324c6e1e8")
+        assertThat(sha256("element_call_voice_reconnecting.mp3")).isEqualTo("8bb845383760d234ce1c680fecaf9af2ad36f7904e3c70ca15385856bd351e90")
+        assertThat(sha256("element_call_voice_left.mp3")).isEqualTo("0ee1469a6e2c570c47b8d9de2bf5b2a99dc15579363cbf0f5a532ad8101059c8")
+    }
+
+    @Test
     fun `the reaction sounds are web's`() {
         mapOf(
             "baduntss" to "48c30e2259598e3de9880d95b1075fcb7aa35a9b41ab94447f22534dc3b3d1e0",

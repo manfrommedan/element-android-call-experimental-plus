@@ -13,6 +13,9 @@ fails if they drift.
 | `element_call_ringtone.mp3` | `element-call` `src/sound/ringtone.mp3` at 956671eef | `f4528c08f5e362b9c5b3693a3349bd9224d32c586953e1d180e90c5414d626c4` |
 | `element_call_call_declined.mp3` | `element-call` `src/sound/call_declined.mp3` at 956671eef | `bb8d93337c6d8a391fbc7750ce5fb955413ba084183a76c22aba5016f8d0e06b` |
 | `element_call_call_timeout.mp3` | `element-call` `src/sound/call_timeout.mp3` at 956671eef | `c0aed0c09a85d580824847988e6868121c1329997cf8a3df88a42895adbf3ddd` |
+| `element_call_voice_connected.mp3` | Element Call Plus `src/sound/voice_connected.mp3` at e179f1c6d | `c6d4091b3eacc35b17f2c38d1d73aa9d3bf350cac44ed9071b503a1324c6e1e8` |
+| `element_call_voice_reconnecting.mp3` | Element Call Plus `src/sound/voice_reconnecting.mp3` at e179f1c6d | `8bb845383760d234ce1c680fecaf9af2ad36f7904e3c70ca15385856bd351e90` |
+| `element_call_voice_left.mp3` | Element Call Plus `src/sound/voice_left.mp3` at e179f1c6d | `0ee1469a6e2c570c47b8d9de2bf5b2a99dc15579363cbf0f5a532ad8101059c8` |
 | `element_call_reaction_baduntss.mp3` | `element-call` `src/sound/reactions/baduntss.mp3` at eb44fd545 | `48c30e2259598e3de9880d95b1075fcb7aa35a9b41ab94447f22534dc3b3d1e0` |
 | `element_call_reaction_bell.mp3` | `element-call` `src/sound/reactions/bell.mp3` at eb44fd545 | `d489ccd5e386072e9db47c9a332ef4f33130cf940e1ddde55d062835ae197bb8` |
 | `element_call_reaction_cat.mp3` | `element-call` `src/sound/reactions/cat.mp3` at eb44fd545 | `cbf49e888bcf2213145fa43045c3493746c8b2fc3cbebadf6727a244ec60ac4d` |

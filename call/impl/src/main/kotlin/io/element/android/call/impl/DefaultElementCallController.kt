@@ -62,6 +62,7 @@ import io.element.android.call.impl.audio.CallSoundEffectRenderer
 import io.element.android.call.impl.audio.GENERIC_REACTION_SOUND
 import io.element.android.call.impl.audio.JoinLeaveSoundPolicy
 import io.element.android.call.impl.audio.RaisedHandSoundPolicy
+import io.element.android.call.impl.audio.playDirectCallFeedback
 import io.element.android.call.impl.util.runCatchingExceptions
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -1156,10 +1157,16 @@ internal class DefaultElementCallController(
      * over; a DM's ring and the end it brings included.
      */
     private fun CoroutineScope.observeStatus(rtcCall: MatrixRtcCall, attempt: ElementCallAnalyticsReporter): Job = launch(start = CoroutineStart.UNDISPATCHED) {
+        val feedbackRenderer = soundEffectRenderer?.takeIf { _state.value?.isDm == true }
+        val feedbackStatus = feedbackRenderer?.let { MutableStateFlow<MatrixRtcCallStatus>(MatrixRtcCallStatus.Connecting) }
+        if (feedbackRenderer != null && feedbackStatus != null) {
+            launch { playDirectCallFeedback(feedbackStatus, feedbackRenderer::playFeedback) }
+        }
         rtcCall.status.collect { status ->
             // From the ring going out until it stops ringing, whatever stops it (030 R23).
             val isRinging = status is MatrixRtcCallStatus.Calling && status.ring is MatrixRtcRingPhase.Ringing
             if (isRinging) soundEffectRenderer?.startLoop(CallSoundEffect.RINGBACK) else soundEffectRenderer?.stopLoop()
+            feedbackStatus?.value = status
             // First, before anything is torn down on an end (044 R13).
             attempt.status(status, participants = rtcCall.memberCount.value)
             when (status) {
@@ -1343,6 +1350,7 @@ internal class DefaultElementCallController(
         val heldAudioFocus: Boolean
         val startedAudioDevices: Boolean
         val startedForegroundService: Boolean
+        val wasConnectedDirectCall: Boolean
         mutex.withLock {
             if (_state.value == null && callJob == null) return
             Timber.i("ElementCall: ending call (leave=$leave)")
@@ -1350,6 +1358,7 @@ internal class DefaultElementCallController(
             joinLeaveSoundPolicy?.silence()
             raisedHandSoundPolicy?.silence()
             endedCallData = _state.value?.callData
+            wasConnectedDirectCall = _state.value?.let { it.isDm && it.connectedAtElapsedMs != null } == true
             // Before any teardown (044 R13, C3). An end the core already reported has made these no-ops; one it has set but
             // the status observer has not reached yet is still the core's.
             reporter?.callOver(coreEnd = (rtcCall?.status?.value as? MatrixRtcCallStatus.Ended)?.reason)
@@ -1418,7 +1427,9 @@ internal class DefaultElementCallController(
         leavingRoom?.shutdown()
 
         // The screen has closed already; the sound plays to its end before the call's audio goes (030 R25).
-        coreEnd?.endSound()?.let { endingSoundEffectRenderer?.playToEnd(it) }
+        val endedNormally = coreEnd == MatrixRtcCallEnd.Left || coreEnd == MatrixRtcCallEnd.OthersLeft || coreEnd == null && leave
+        val endSound = coreEnd?.endSound() ?: CallSoundEffect.DIRECT_CALL_ENDED.takeIf { wasConnectedDirectCall && endedNormally }
+        if (endSound != null && mutex.withLock { _state.value == null }) endingSoundEffectRenderer?.playToEnd(endSound)
         endingSoundEffectRenderer?.release()
         val isNextCallRunning = mutex.withLock { _state.value != null }
         // A call started while the sound played holds the route, the focus and the service now.
