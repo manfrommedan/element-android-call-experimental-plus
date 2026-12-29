@@ -255,7 +255,7 @@ enum class CallTileAppearance {
     /** The one other person of a one-to-one call, edge to edge behind the bars (019 R4): square, unnamed, unringed. */
     FullBleed,
 
-    /** Our own tile floating over the stage (019 R2): rounded, bordered, unnamed. */
+    /** The small video floating over the stage: rounded, bordered, unnamed. */
     Floating,
     ;
 

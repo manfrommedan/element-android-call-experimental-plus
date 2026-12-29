@@ -62,6 +62,57 @@ class SmallCallLayoutTest {
         }
     }
 
+    @Test
+    fun `swapping videos keeps the same two tiles and their corner in either orientation`() {
+        val corner = ElementCallOwnTileCorner.TOP_LEFT
+        for (metrics in listOf(PORTRAIT, LANDSCAPE)) {
+            val layout = small(
+                listOf(OWN, "b"),
+                metrics,
+                corner = corner,
+                topBleed = TOP_BLEED,
+                isDirect = true,
+                floatingRemote = FloatingRemoteVideo("b", 16f / 9f),
+            )
+
+            assertThat(layout.tiles.keys).containsExactly(OWN, "b")
+            assertThat(layout.tiles.getValue(OWN)).isEqualTo(Rect(0f, -TOP_BLEED, metrics.width, metrics.height))
+            val floating = checkNotNull(layout.floating)
+            assertThat(floating.tileId).isEqualTo("b")
+            assertThat(floating.corner).isEqualTo(corner)
+            assertThat(floating.rect.width).isGreaterThan(floating.rect.height)
+        }
+    }
+
+    @Test
+    fun `a swap request cannot make a disabled or absent camera the main tile`() {
+        val remote = FloatingRemoteVideo("b", null)
+        val cameraOff = small(listOf(OWN, "b"), PORTRAIT, hasVideo = false, isDirect = true, floatingRemote = remote)
+        assertThat(cameraOff.fullBleedTileId).isEqualTo("b")
+        assertThat(cameraOff.floating).isNull()
+
+        val peerChanged = small(listOf(OWN, "c"), PORTRAIT, isDirect = true, floatingRemote = remote)
+        assertThat(peerChanged.fullBleedTileId).isEqualTo("c")
+        assertThat(peerChanged.floating?.tileId).isEqualTo(OWN)
+
+        val group = small(listOf(OWN, "b"), PORTRAIT, floatingRemote = remote)
+        assertThat(group.fullBleedTileId).isEqualTo("b")
+        assertThat(group.floating?.tileId).isEqualTo(OWN)
+    }
+
+    @Test
+    fun `only two camera tiles with available video can swap`() {
+        val own = aTile(OWN, isLocal = true)
+        val remote = aTile("b")
+        val videos = setOf(own.tileId, remote.tileId)
+
+        assertThat(SmallCallLayout.swappableRemote(listOf(own, remote), videos)).isEqualTo(remote)
+        assertThat(SmallCallLayout.swappableRemote(listOf(own, remote), setOf(own.tileId))).isNull()
+        assertThat(SmallCallLayout.swappableRemote(listOf(own, remote, aTile("c")), videos)).isNull()
+        val share = aTile("b", isShare = true)
+        assertThat(SmallCallLayout.swappableRemote(listOf(own, share), setOf(own.tileId, share.tileId))).isNull()
+    }
+
     /** 030 R17: our camera-off tile is not on the stage, unless we are alone in a call that is not a DM. */
     @Test
     fun `with our camera off our floating tile is hidden, except alone in a group call`() {
@@ -258,6 +309,7 @@ class SmallCallLayoutTest {
         floatingArea: Rect? = null,
         hasVideo: Boolean = true,
         isDirect: Boolean = false,
+        floatingRemote: FloatingRemoteVideo? = null,
     ) = CallStageArrangement.SmallCall.compute(
         CallStageLayout.Input(
             gridTileIds = ids,
@@ -268,6 +320,7 @@ class SmallCallLayoutTest {
             topBleed = topBleed,
             floatingArea = floatingArea,
             isDirect = isDirect,
+            floatingRemote = floatingRemote,
         ),
     )
 

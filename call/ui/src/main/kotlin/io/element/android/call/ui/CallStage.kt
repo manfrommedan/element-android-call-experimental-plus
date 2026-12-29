@@ -55,6 +55,7 @@ import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
@@ -86,6 +87,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import io.element.android.call.api.ElementCallConnection
 import io.element.android.call.api.rtc.MatrixRtcDetailWindow
 import io.element.android.call.api.rtc.MatrixRtcStreamKind
 import io.element.android.call.api.rtc.MatrixRtcStreamRef
@@ -226,26 +228,42 @@ internal fun CallStage(
         val ownInput = ownTile?.let {
             OwnTileInput(it.tileId, hasVideo = state.videoFrames[it.tileId] != null, videoAspect = ownVideoAspect, corner = state.ownTileCorner)
         }
-        // Where the finger has taken our floating tile from its corner; zero at rest (019 R21).
+        val swapPeer = if (chosen == CallStageArrangement.SmallCall &&
+            state.connection == ElementCallConnection.Connected && state.isDm && !state.isScreenSharing
+        ) {
+            SmallCallLayout.swappableRemote(state.tiles, state.videoFrames.keys)
+        } else {
+            null
+        }
+        var floatingPeerId by rememberSaveable { mutableStateOf<String?>(null) }
+        LaunchedEffect(swapPeer?.tileId) {
+            if (floatingPeerId != swapPeer?.tileId) floatingPeerId = null
+        }
+        var peerVideoAspect by remember(swapPeer?.tileId) { mutableStateOf<Float?>(null) }
+        val floatingRemote = swapPeer?.takeIf { it.tileId == floatingPeerId }?.let { FloatingRemoteVideo(it.tileId, peerVideoAspect) }
+        val toggleFloatingVideo: (() -> Unit)? = swapPeer?.takeUnless { fullscreenId != null || state.isLeavingForPictureInPicture }?.let { peer ->
+            { floatingPeerId = peer.tileId.takeUnless { it == floatingPeerId } }
+        }
+        val currentSwap by rememberUpdatedState(toggleFloatingVideo)
+        val swapVideo: () -> Unit = { currentSwap?.invoke() }
+        // The finger moves the floating slot, regardless of which camera is in it.
         val ownDrag = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
         val floatingArea = with(density) {
             Rect(floatingInsets.left.toPx(), floatingInsets.top.toPx(), width - floatingInsets.right.toPx(), height - floatingInsets.bottom.toPx())
         }
-        val layout = remember(gridTileIds, spotlightTileId, heroIds, metrics, chosen, ownInput, gridTop, floatingArea) {
-            chosen.compute(
-                CallStageLayout.Input(
-                    gridTileIds,
-                    spotlightTileId,
-                    heroIds,
-                    metrics,
-                    ownInput,
-                    topBleed = gridTop,
-                    floatingArea = floatingArea,
-                    ringingTileId = state.tiles.firstOrNull { it.ring != null }?.tileId,
-                    isDirect = state.isDm,
-                )
-            )
-        }
+        val layoutInput = CallStageLayout.Input(
+            gridTileIds,
+            spotlightTileId,
+            heroIds,
+            metrics,
+            ownInput,
+            topBleed = gridTop,
+            floatingArea = floatingArea,
+            ringingTileId = state.tiles.firstOrNull { it.ring != null }?.tileId,
+            isDirect = state.isDm,
+            floatingRemote = floatingRemote,
+        )
+        val layout = remember(chosen, layoutInput) { chosen.compute(layoutInput) }
         currentLayout.value = layout
         currentLayout.viewportHeight = height
 
@@ -459,11 +477,9 @@ internal fun CallStage(
                     }
                 }
             }
-            // Our floating tile neither goes fullscreen nor toggles the chrome; its taps are still its
-            // own, so they do not fall through to the stage (019 R14, R23). Only floating, not any own
-            // tile in a small call: from three people ours is an inline card cropped to 4:3, and
-            // fullscreen is the one place that shows all of what we send.
-            val isOwnFloatingTile = tile.isLocal && slot.appearance == CallTileAppearance.Floating
+            // Tapping the floating tile swaps the two cameras instead of toggling the chrome or fullscreen.
+            val isFloatingTile = slot.appearance == CallTileAppearance.Floating
+            val canSwap = isFloatingTile && toggleFloatingVideo != null
             // A tap or a double tap on a ringing callee does nothing: it is not a tile (030 R38).
             val isRinging = tile.ring != null
             PlacedTile(
@@ -478,13 +494,22 @@ internal fun CallStage(
                 onExit = onExit,
                 isArrival = tile.tileId !in knownIds && !isRingHandover,
                 stats = state.tileStats(tile, slot.rect),
-                onTap = if (isOwnFloatingTile || isRinging || isLobby) NoOp else onTap,
-                allowsFullscreen = !isOwnFloatingTile && !isRinging && !isLobby,
+                onTap = when {
+                    canSwap -> swapVideo
+                    isFloatingTile || isRinging || isLobby -> NoOp
+                    else -> onTap
+                },
+                tapLabel = if (canSwap) stringResource(R.string.element_call_a11y_swap_camera_tiles_android) else null,
+                allowsFullscreen = !isFloatingTile && !isRinging && !isLobby,
                 isLandscapeStage = metrics.isLandscape,
                 drag = ownDrag.takeIf { slot.appearance == CallTileAppearance.Floating },
                 floatingCorner = layout.floating?.corner?.takeIf { slot.appearance == CallTileAppearance.Floating },
-                onVideoSizeChange = if (tile.isLocal) onOwnVideoSize else null,
-                // Our floating tile is read after the person it floats over (019 R27).
+                onVideoSizeChange = when {
+                    tile.isLocal -> onOwnVideoSize
+                    tile.tileId == swapPeer?.tileId -> { size -> peerVideoAspect = size.aspect() }
+                    else -> null
+                },
+                // The floating tile is read after the one it floats over (019 R27).
                 traversalIndex = when {
                     // Focused first (030 R22).
                     isRinging -> -1f
@@ -558,45 +583,51 @@ internal fun CallStage(
         // bar has one fewer button to fit. A sibling anchored to the slot rather than a child of
         // the tile, so its tap is its own (000 R16). Only with a picture to turn around.
         // Floating, the same box carries the drag, so a drag that starts on the button moves the tile (019 R22).
-        val own = state.tiles.firstOrNull { it.isLocal && it.tileId in composedGridIds }
-        val ownSlot = own?.let { lastSlots[it.tileId] }
-        val isFloating = ownSlot?.appearance == CallTileAppearance.Floating
-        // Not with our video off, nor with only one camera to switch to (019 R24).
-        val showsSwitch = own != null && state.videoFrames[own.tileId] != null && state.isCameraSwitchAvailable
-        val currentOwnRect by rememberUpdatedState(ownSlot?.rect ?: Rect.Zero)
+        val ownId = ownTile?.tileId?.takeIf { it in composedGridIds }
+        val floatingId = layout.floating?.tileId
+        val currentFloatingRect by rememberUpdatedState(layout.floating?.rect ?: Rect.Zero)
         val currentStage by rememberUpdatedState(Rect(0f, -gridTop, width, height))
         val currentArea by rememberUpdatedState(floatingArea)
-        val lobby = state.lobby
-        val hasOverlay = isFloating || showsSwitch || lobby != null
-        if (ownSlot != null && fullscreenId == null && hasOverlay) {
-            Box(
-                modifier = Modifier
-                    .animatedSlot(ownSlot.rect, isSticky = ownSlot.isSticky, scrollOffset = scrollOffset, drag = ownDrag.takeIf { isFloating })
-                    .zIndex(if (isFloating) FLOATING_OVERLAY_Z_INDEX else OWN_TILE_OVERLAY_Z_INDEX)
-                    .then(
-                        if (isFloating) {
-                            Modifier.ownTileDragGesture(
-                                drag = ownDrag,
-                                slot = { currentOwnRect },
-                                stage = { currentStage },
-                                area = { currentArea },
-                                onRelease = { corner -> currentEventSink(SmallCallEvent.MoveOwnTile(corner)) },
-                            )
-                        } else {
-                            Modifier
-                        }
-                    ),
-            ) {
-                if (lobby != null) {
-                    CallLobbyPreviewOverlay(lobby = lobby)
-                }
-                if (showsSwitch) {
-                    SwitchCameraButton(
-                        onClick = { state.eventSink(ElementCallScreenEvent.SwitchCamera) },
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(8.dp),
-                    )
+        val overlayIds = if (fullscreenId == null && !state.isLeavingForPictureInPicture) listOfNotNull(ownId, floatingId).distinct() else emptyList()
+        overlayIds.forEach { id ->
+            val slot = lastSlots[id] ?: return@forEach
+            val isFloating = id == floatingId
+            val lobby = state.lobby.takeIf { id == ownId }
+            val showsSwitch = id == ownId && state.videoFrames[id] != null && state.isCameraSwitchAvailable
+            if (!isFloating && !showsSwitch && lobby == null) return@forEach
+            key(id) {
+                Box(
+                    modifier = Modifier
+                        .animatedSlot(slot.rect, isSticky = slot.isSticky, scrollOffset = scrollOffset, drag = ownDrag.takeIf { isFloating })
+                        .zIndex(if (isFloating) FLOATING_OVERLAY_Z_INDEX else OWN_TILE_OVERLAY_Z_INDEX)
+                        .then(
+                            if (isFloating) {
+                                Modifier.ownTileDragGesture(
+                                    drag = ownDrag,
+                                    slot = { currentFloatingRect },
+                                    stage = { currentStage },
+                                    area = { currentArea },
+                                    onRelease = { corner -> currentEventSink(SmallCallEvent.MoveOwnTile(corner)) },
+                                    onTap = swapVideo,
+                                )
+                            } else {
+                                Modifier
+                            }
+                        ),
+                ) {
+                    if (lobby != null) {
+                        CallLobbyPreviewOverlay(lobby = lobby)
+                    }
+                    if (showsSwitch) {
+                        val isFullBleed = slot.appearance == CallTileAppearance.FullBleed
+                        SwitchCameraButton(
+                            onClick = { state.eventSink(ElementCallScreenEvent.SwitchCamera) },
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(
+                                end = 8.dp + if (isFullBleed) floatingInsets.right else 0.dp,
+                                bottom = 8.dp + if (isFullBleed) floatingInsets.bottom else 0.dp,
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -699,6 +730,7 @@ private fun PlacedTile(
     isArrival: Boolean,
     stats: TileStats?,
     onTap: () -> Unit,
+    tapLabel: String?,
     /** False for our own floating tile (019 R14): no double tap and no action to go fullscreen. */
     allowsFullscreen: Boolean,
     isLandscapeStage: Boolean,
@@ -847,6 +879,7 @@ private fun PlacedTile(
             .tileTapGestures(
                 onTap = onTap,
                 onDoubleTap = { if (allowsFullscreen) eventSink(ElementCallScreenEvent.ToggleFullscreen(tile.tileId)) },
+                tapLabel = tapLabel,
             )
             .then(pictureInPictureSource)
             // Our own floating tile is not in the floating window, so it is not in what shrinks into it either.

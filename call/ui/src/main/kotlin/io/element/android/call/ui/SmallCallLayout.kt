@@ -22,8 +22,10 @@ internal data class OwnTileInput(
     val corner: ElementCallOwnTileCorner,
 )
 
-/** Our own tile while it floats (019 R2): its rect in viewport coordinates and the corner it is in. */
-internal data class FloatingOwnTile(val tileId: String, val rect: Rect, val corner: ElementCallOwnTileCorner)
+/** The floating tile's rect in viewport coordinates and the corner it is in. */
+internal data class SmallCallFloatingTile(val tileId: String, val rect: Rect, val corner: ElementCallOwnTileCorner)
+
+internal data class FloatingRemoteVideo(val tileId: String, val videoAspect: Float?)
 
 /**
  * The layout of a call of at most five tiles, ours included (spec 019): a layout of its own, not a
@@ -61,6 +63,12 @@ internal object SmallCallLayout {
     fun isFullBleed(tiles: List<CallTileData>): Boolean =
         applies(tiles) && tiles.any { it.isLocal } && tiles.count { !it.isScreenShare } == 2
 
+    fun swappableRemote(tiles: List<CallTileData>, videoTileIds: Set<String>): CallTileData? {
+        if (tiles.size != 2 || tiles.any { it.isScreenShare || it.ring != null || it.tileId !in videoTileIds }) return null
+        if (tiles.count { it.isLocal } != 1) return null
+        return tiles.first { !it.isLocal }
+    }
+
     /**
      * @param input the tiles in order, ours first when we are in the call. [CallStageLayout.Input.own]
      * says which is ours; without it every tile is placed as a remote one.
@@ -71,7 +79,16 @@ internal object SmallCallLayout {
         val own = input.own?.takeIf { it.tileId in input.gridTileIds }
         val ids = input.gridTileIds
         val floats = own != null && ids.size <= 2
-        val inline = if (floats) ids - own.tileId else ids
+        val remote = input.floatingRemote?.takeIf {
+            input.isDirect && input.ringingTileId == null && own?.hasVideo == true &&
+                ids.size == 2 && it.tileId != own.tileId && it.tileId in ids
+        }
+        val floatingInput = if (remote != null && own != null) {
+            own.copy(tileId = remote.tileId, videoAspect = remote.videoAspect)
+        } else {
+            own
+        }
+        val inline = if (floats && floatingInput != null) ids - floatingInput.tileId else ids
         val isOwnShown = own != null && isFloatingTileShown(own.hasVideo, isAlone = inline.isEmpty(), isDirect = input.isDirect)
         val tiles = LinkedHashMap<String, Rect>()
         val positions = LinkedHashMap<String, CallStageLayout.GridPosition>()
@@ -87,11 +104,11 @@ internal object SmallCallLayout {
             metrics.isLandscape -> placeLandscape(inline, metrics, tiles, positions)
             else -> placePortrait(inline, metrics, tiles, positions)
         }
-        val floating = own?.takeIf { floats && isOwnShown }?.let {
+        val floating = floatingInput?.takeIf { floats && isOwnShown }?.let {
             val area = input.floatingArea ?: Rect(0f, 0f, metrics.width, metrics.height)
             val rect = floatingRect(it.corner, floatingSize(it, metrics), area, metrics.margin)
             tiles[it.tileId] = rect
-            FloatingOwnTile(it.tileId, rect, it.corner)
+            SmallCallFloatingTile(it.tileId, rect, it.corner)
         }
         return CallStageLayout(
             tiles = tiles,

@@ -86,8 +86,8 @@ internal data class CallStageLayout(
     val hiddenTileIds: Set<String>,
     /** The heroes as a stack and which one is shown, or null with none (R19). */
     val heroStack: HeroStack?,
-    /** Our own tile while it floats (019 R2); also in [tiles], at the same rect. */
-    val floating: FloatingOwnTile? = null,
+    /** The floating tile; also in [tiles], at the same rect. */
+    val floating: SmallCallFloatingTile? = null,
     /** The one tile drawn edge to edge behind the bars (019 R4), or null. */
     val fullBleedTileId: String? = null,
     /** Nothing scrolls (019 R30): the stage's scroll is off. */
@@ -113,6 +113,8 @@ internal data class CallStageLayout(
         val ringingTileId: String? = null,
         /** A DM's call: alone in one, our camera-off tile is not shown (030 R17). */
         val isDirect: Boolean = false,
+        /** The remote video to float instead of ours when the two cameras are swapped in a direct call. */
+        val floatingRemote: FloatingRemoteVideo? = null,
     )
 
     data class HeroStack(val count: Int, val shownIndex: Int)

@@ -19,6 +19,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.isOutOfBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -27,7 +29,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * Drags our floating tile and lets it go into a corner (019 R21, R22).
+ * Drags the floating tile and lets it go into a corner (019 R21, R22).
  *
  * On the parent of the camera button, so a drag that starts on the button moves the tile: past the
  * touch slop the moves are consumed, which cancels the button's press, and a tap below the slop stays
@@ -40,6 +42,7 @@ import kotlinx.coroutines.launch
  * @param stage what the tile may not be dragged out of.
  * @param area what the corners are measured in: the stage less the visible chrome.
  * @param onRelease told the corner a release goes to.
+ * @param onTap called on a clean tap that did not start on a button.
  */
 internal fun Modifier.ownTileDragGesture(
     drag: Animatable<Offset, AnimationVector2D>,
@@ -47,10 +50,12 @@ internal fun Modifier.ownTileDragGesture(
     stage: () -> Rect,
     area: () -> Rect,
     onRelease: (ElementCallOwnTileCorner) -> Unit,
+    onTap: () -> Unit,
 ): Modifier = pointerInput(drag) {
     coroutineScope {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
+            val downWasConsumed = down.isConsumed
             var total = drag.value
             val tracker = VelocityTracker()
             val start = awaitTouchSlopOrCancellation(down.id) { change, overSlop ->
@@ -58,7 +63,13 @@ internal fun Modifier.ownTileDragGesture(
                 total += overSlop
             }
             if (start == null) {
-                // A tap on our tile is the tile's, and does nothing: not the stage's chrome toggle (019 R23).
+                val up = currentEvent.changes.singleOrNull()?.takeIf { it.id == down.id }
+                if (!downWasConsumed && up != null && up.changedToUp() && !up.isOutOfBounds(size, extendedTouchPadding) &&
+                    up.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis
+                ) {
+                    onTap()
+                }
+                // A cancelled drag or a tap still belongs to the floating tile, not the stage chrome.
                 currentEvent.changes.forEach { it.consume() }
                 return@awaitEachGesture
             }

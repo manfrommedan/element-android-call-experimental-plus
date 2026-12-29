@@ -36,12 +36,13 @@ import androidx.compose.ui.semantics.semantics
 internal fun Modifier.tileTapGestures(
     onTap: () -> Unit,
     onDoubleTap: () -> Unit,
+    tapLabel: String? = null,
 ): Modifier {
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
     // Merging, as `combinedClickable` did: the tile reads as one node, and its tag takes the tile's place.
     return semantics(mergeDescendants = true) {
-        onClick {
+        onClick(label = tapLabel) {
             currentOnTap()
             true
         }
