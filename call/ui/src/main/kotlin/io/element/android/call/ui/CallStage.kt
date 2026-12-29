@@ -69,6 +69,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -76,6 +77,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.isTraversalGroup
@@ -618,12 +620,27 @@ internal fun CallStage(
                     if (lobby != null) {
                         CallLobbyPreviewOverlay(lobby = lobby)
                     }
+                    if (isFloating && toggleFloatingVideo != null) {
+                        CameraTileButton(
+                            icon = ImageVector.vectorResource(R.drawable.ic_element_call_swap_video),
+                            description = stringResource(R.string.element_call_a11y_swap_camera_tiles_android),
+                            onClick = swapVideo,
+                            modifier = Modifier.align(Alignment.TopStart),
+                        )
+                    }
                     if (showsSwitch) {
                         val isFullBleed = slot.appearance == CallTileAppearance.FullBleed
-                        SwitchCameraButton(
+                        val endPadding = when {
+                            isFullBleed -> 8.dp + floatingInsets.right
+                            isFloating -> 4.dp
+                            else -> 8.dp
+                        }
+                        CameraTileButton(
+                            icon = ElementCallTheme.icons.switchCamera,
+                            description = stringResource(R.string.element_call_a11y_switch_camera),
                             onClick = { state.eventSink(ElementCallScreenEvent.SwitchCamera) },
                             modifier = Modifier.align(Alignment.BottomEnd).padding(
-                                end = 8.dp + if (isFullBleed) floatingInsets.right else 0.dp,
+                                end = endPadding,
                                 bottom = 8.dp + if (isFullBleed) floatingInsets.bottom else 0.dp,
                             ),
                         )
@@ -899,7 +916,7 @@ internal fun Float.quantisedToPowerOfTwo(): Int = when {
  * any smaller size, so the visible circle is the design's and the target is still the accessible one.
  */
 @Composable
-private fun SwitchCameraButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun CameraTileButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     IconButton(
         onClick = onClick,
         modifier = modifier,
@@ -909,8 +926,8 @@ private fun SwitchCameraButton(onClick: () -> Unit, modifier: Modifier = Modifie
         ),
     ) {
         Icon(
-            imageVector = ElementCallTheme.icons.switchCamera,
-            contentDescription = stringResource(R.string.element_call_a11y_switch_camera),
+            imageVector = icon,
+            contentDescription = description,
             modifier = Modifier.size(20.dp),
         )
     }
