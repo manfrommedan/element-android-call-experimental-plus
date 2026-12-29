@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.StateFlow
  * one capture, so the device opens once. One per call attempt, owned by whoever created it, which stops it.
  */
 interface MatrixRtcLocalCamera {
+    val effects: MatrixRtcCameraEffects? get() = null
+
     /** Our frames for a self view, whether or not anything publishes them. Collect it once; share it from there. */
     val frames: Flow<MatrixRtcVideoFrame>
 

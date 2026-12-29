@@ -363,6 +363,7 @@ internal class DefaultElementCallController(
     /** The attempt's camera, from the lobby into the call (045 R49): created at [startCall], stopped in [endCall] and in [fail]. */
     private var camera: MatrixRtcLocalCamera? = null
     private val attemptCamera = MutableStateFlow<MatrixRtcLocalCamera?>(null)
+    override val cameraEffects get() = attemptCamera.value?.effects
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override val ownCameraFrames: Flow<MatrixRtcVideoFrame> = attemptCamera.flatMapLatest { it?.frames ?: emptyFlow() }

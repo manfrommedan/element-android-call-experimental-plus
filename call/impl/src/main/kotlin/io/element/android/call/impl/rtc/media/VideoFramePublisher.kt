@@ -57,6 +57,10 @@ internal class VideoFramePublisher(
      * returns, and a consumer that wants to keep it must retain it. We copy instead, so we never do.
      */
     fun publish(track: FfiLocalTrack?, frame: VideoFrame) {
+        pack(frame)?.let { publish(track, it) }
+    }
+
+    fun pack(frame: VideoFrame): PackedVideoFrame? {
         val i420 = frame.buffer.toI420()
         if (i420 == null) {
             // Once. A conversion that fails once fails every frame, and at capture rate this would
@@ -65,56 +69,56 @@ internal class VideoFramePublisher(
                 hasWarnedAboutConversion = true
                 Timber.w("MatrixRTC: cannot convert a captured $label frame to I420, no video will be published")
             }
-            return
+            return null
         }
-        try {
-            publish(track, i420, frame.rotation, frame.timestampNs)
+        return try {
+            val width = i420.width
+            val height = i420.height
+            val chromaWidth = I420Buffers.chromaWidth(width)
+            val chromaHeight = I420Buffers.chromaHeight(height)
+            PackedVideoFrame(
+                width,
+                height,
+                frame.rotation,
+                frame.timestampNs / NANOS_PER_MICRO,
+                I420Buffers.packPlane(i420.dataY, i420.strideY, width, height),
+                I420Buffers.packPlane(i420.dataU, i420.strideU, chromaWidth, chromaHeight),
+                I420Buffers.packPlane(i420.dataV, i420.strideV, chromaWidth, chromaHeight),
+            )
         } finally {
             i420.release()
         }
     }
 
-    private fun publish(track: FfiLocalTrack?, i420: VideoFrame.I420Buffer, rotationDegrees: Int, timestampNs: Long) {
-        val width = i420.width
-        val height = i420.height
+    fun publish(track: FfiLocalTrack?, frame: PackedVideoFrame) {
+        val (width, height, rotationDegrees, timestampUs, packedY, packedU, packedV) = frame
         val chromaWidth = I420Buffers.chromaWidth(width)
         val chromaHeight = I420Buffers.chromaHeight(height)
 
-        val packedY = I420Buffers.packPlane(i420.dataY, i420.strideY, width, height)
-        val packedU = I420Buffers.packPlane(i420.dataU, i420.strideU, chromaWidth, chromaHeight)
-        val packedV = I420Buffers.packPlane(i420.dataV, i420.strideV, chromaWidth, chromaHeight)
-        val timestampUs = timestampNs / NANOS_PER_MICRO
-
-        // Straight into the FFI from the capture thread, deliberately not through the session's
-        // single-threaded FFI dispatcher. captureVideo does not suspend, and AudioCapture already
-        // pushes frames the same way: putting 30 frames a second through that one thread would
-        // queue them behind membership and stats calls for no benefit.
+        // Avoid queuing media frames behind membership and stats on the session's FFI dispatcher.
         if (track != null) {
             runCatchingExceptions {
-            track.captureVideo(
-                FfiVideoFrameData(
-                    width = width.toUInt(),
-                    height = height.toUInt(),
-                    // Passed on rather than applied: the frame is stored the way it was read and the
-                    // far end turns it upright, which is a rotation we would otherwise have to do in
-                    // software on every frame. It also keeps the frame size, and so the declared
-                    // layers, the same when the phone turns.
-                    rotation = rotationDegrees.toFfiRotation(),
-                    timestampUs = timestampUs,
-                    dataY = packedY,
-                    strideY = width.toUInt(),
-                    dataU = packedU,
-                    strideU = chromaWidth.toUInt(),
-                    dataV = packedV,
-                    strideV = chromaWidth.toUInt(),
+                track.captureVideo(
+                    FfiVideoFrameData(
+                        width = width.toUInt(),
+                        height = height.toUInt(),
+                        // Keep the frame geometry stable across rotation; the receiver turns it upright.
+                        rotation = rotationDegrees.toFfiRotation(),
+                        timestampUs = timestampUs,
+                        dataY = packedY,
+                        strideY = width.toUInt(),
+                        dataU = packedU,
+                        strideU = chromaWidth.toUInt(),
+                        dataV = packedV,
+                        strideV = chromaWidth.toUInt(),
+                    )
                 )
-            )
-        }.onFailure {
-            if (!hasWarnedAboutPublishing) {
-                hasWarnedAboutPublishing = true
-                Timber.w(it, "MatrixRTC: cannot publish a captured $label frame, no video will reach the call")
+            }.onFailure {
+                if (!hasWarnedAboutPublishing) {
+                    hasWarnedAboutPublishing = true
+                    Timber.w(it, "MatrixRTC: cannot publish a captured $label frame, no video will reach the call")
+                }
             }
-        }
         }
 
         // After publishing, and outside the failure branch above: a preview that keeps working while

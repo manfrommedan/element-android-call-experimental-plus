@@ -5,6 +5,24 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_camera_effects_android" translatable="false">Video effects</string>
+    <string name="element_call_camera_effect_none_android" translatable="false">No effect</string>
+    <string name="element_call_camera_effect_blur_android" translatable="false">Blur background</string>
+    <string name="element_call_camera_effect_arc_android" translatable="false">Arc background</string>
+    <string name="element_call_camera_effect_glow_android" translatable="false">Glow background</string>
+    <string name="element_call_camera_effect_choose_photo_android" translatable="false">Choose a photo</string>
+    <string name="element_call_camera_effect_photo_android" translatable="false">Photo background</string>
+    <string name="element_call_camera_effect_photo_picker_unavailable_android" translatable="false">No photo picker is available.</string>
+    <string name="element_call_camera_effect_gallery_title_android" translatable="false">Saved backgrounds</string>
+    <string name="element_call_camera_effect_gallery_add_android" translatable="false">Save a photo for future calls</string>
+    <string name="element_call_camera_effect_gallery_full_android" translatable="false">You can save up to %1$d backgrounds. Remove one to add another.</string>
+    <string name="element_call_camera_effect_gallery_photo_android" translatable="false">Use saved background %1$d</string>
+    <string name="element_call_camera_effect_gallery_remove_android" translatable="false">Remove %1$d</string>
+    <string name="element_call_camera_effect_gallery_save_failed_android" translatable="false">Couldn’t save the photo. Choose another image or try again.</string>
+    <string name="element_call_camera_effect_gallery_action_failed_android" translatable="false">Couldn’t change the saved background. Try again.</string>
+    <string name="element_call_camera_effect_applying_android" translatable="false">Applying effect…</string>
+    <string name="element_call_camera_effect_unavailable_android" translatable="false">Effect unavailable</string>
+    <string name="element_call_camera_effect_paused_android" translatable="false">The effect failed. Camera video is paused until you try again or turn the effect off.</string>
     <!--
       ~ Product names and versions, nothing to translate, and the label of a temporary developer option. Every other
       ~ string is in localazy.xml, downloaded from the element-call Localazy project (CONTRIBUTING.md, "Strings").

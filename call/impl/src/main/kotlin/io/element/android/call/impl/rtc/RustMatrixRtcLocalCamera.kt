@@ -43,6 +43,7 @@ internal class RustMatrixRtcLocalCamera(
     override val isFrontFacing: StateFlow<Boolean> = _isFrontFacing.asStateFlow()
 
     private val capture = CameraVideoCapture(context, onFrame = { _frames.tryEmit(it) })
+    override val effects get() = capture.effects
 
     /** Start, stop and attach never interleave: a stop racing a start would leave the camera open with nothing to close it. */
     private val lock = Any()

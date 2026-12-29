@@ -128,15 +128,17 @@ class ElementCallActivity : ComponentActivity() {
         setContent {
             host.CallScreenContent { style ->
                 ElementCallTheme(style = style) {
-                    ElementCallWindow(
-                        controller = controller,
-                        isInPictureInPicture = isFloating,
-                        onMinimize = ::minimize,
-                        onClose = ::close,
-                        onOpenAppSettings = ::openAppSettings,
-                        isLeavingForPictureInPicture = isLeavingForPictureInPicture,
-                        onPictureInPictureShow = { pictureInPictureShown?.complete(Unit) },
-                    )
+                    CameraEffectsWindow(controller, isFloating || isLeavingForPictureInPicture) {
+                        ElementCallWindow(
+                            controller = controller,
+                            isInPictureInPicture = isFloating,
+                            onMinimize = ::minimize,
+                            onClose = ::close,
+                            onOpenAppSettings = ::openAppSettings,
+                            isLeavingForPictureInPicture = isLeavingForPictureInPicture,
+                            onPictureInPictureShow = { pictureInPictureShown?.complete(Unit) },
+                        )
+                    }
                 }
             }
         }

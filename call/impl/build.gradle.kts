@@ -46,6 +46,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime)
     implementation(libs.kotlinx.collections.immutable)
     implementation(libs.serialization.json)
+    implementation("com.google.ai.edge.litert:litert:1.4.1")
 
     testCommonDependencies(libs)
     testImplementation(projects.call.test)

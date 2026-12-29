@@ -8,6 +8,7 @@
 package io.element.android.call.api
 
 import io.element.android.call.api.audio.CallAudioDevice
+import io.element.android.call.api.rtc.MatrixRtcCameraEffects
 import io.element.android.call.api.rtc.MatrixRtcDetailWindow
 import io.element.android.call.api.rtc.MatrixRtcMembershipFormat
 import io.element.android.call.api.rtc.MatrixRtcReaction
@@ -32,6 +33,9 @@ import kotlinx.coroutines.flow.StateFlow
  * Single call by construction: [startCall] refuses while one is running.
  */
 interface ElementCallController {
+    /** Null when the host does not supply effect assets or does not yet have a camera. */
+    val cameraEffects: MatrixRtcCameraEffects? get() = null
+
     /** The call currently running, or null when there is none. */
     val state: StateFlow<ElementCallSnapshot?>
 

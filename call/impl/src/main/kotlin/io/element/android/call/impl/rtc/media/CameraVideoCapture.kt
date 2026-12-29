@@ -77,6 +77,8 @@ internal class CameraVideoCapture(
     val isFrontFacing: Boolean get() = frontFacing.get()
 
     private val publisher = VideoFramePublisher(label = "camera", framesPerLog = FRAMES_PER_LOG, onFrame = onFrame)
+    private val effectPipeline = CameraEffectAssets.find(context)?.let { CameraEffectPipeline(context, it, publisher) }
+    val effects get() = effectPipeline
 
     private val enumerator by lazy { Camera2Enumerator(context) }
 
@@ -123,6 +125,7 @@ internal class CameraVideoCapture(
         surfaceTextureHelper = helper
         capturer = cameraCapturer
         publisher.reset()
+        effectPipeline?.start()
 
         val candidate = camera.format.candidate
         cameraCapturer.initialize(helper, context, capturerObserver)
@@ -138,12 +141,12 @@ internal class CameraVideoCapture(
 
     /** Publish what the running capture produces to [track], from the next frame, without touching the camera. */
     fun attach(track: FfiLocalTrack) {
-        this.track = track
+        if (effectPipeline == null) this.track = track else effectPipeline.setTrack(track)
     }
 
     /** Stop publishing; the capture and the self view carry on. */
     fun detach() {
-        track = null
+        if (effectPipeline == null) track = null else effectPipeline.setTrack(null)
     }
 
     /**
@@ -157,12 +160,14 @@ internal class CameraVideoCapture(
         val current = camera ?: return
         val deviceNames = enumerator.deviceNames
         val nextName = deviceNames.firstOrNull { enumerator.isFrontFacing(it) != enumerator.isFrontFacing(current.deviceName) }
-            ?: deviceNames.getOrNull((deviceNames.indexOf(current.deviceName) + 1) % deviceNames.size)
+            ?: deviceNames.firstOrNull { it != current.deviceName }
             ?: return
         val next = formatFor(nextName)?.let { PreparedCamera(nextName, it) } ?: return
-        cameraCapturer.switchCamera(
-            object : CameraVideoCapturer.CameraSwitchHandler {
-                override fun onCameraSwitchDone(isFrontCamera: Boolean) {
+        val pipeline = effectPipeline
+        val switchToken = if (pipeline != null) pipeline.beginCameraSwitch() ?: return else null
+        val handler = object : CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(isFrontCamera: Boolean) {
+                try {
                     frontFacing.set(isFrontCamera)
                     camera = next
                     val candidate = next.format.candidate
@@ -174,14 +179,19 @@ internal class CameraVideoCapture(
                     }
                     Timber.i("MatrixRTC: switched to the ${if (isFrontCamera) "front" else "back"} camera at ${candidate.width}x${candidate.height}")
                     onDone(isFrontCamera)
+                } finally {
+                    if (switchToken != null) pipeline?.endCameraSwitch(switchToken)
                 }
+            }
 
-                override fun onCameraSwitchError(errorDescription: String?) {
-                    Timber.w("MatrixRTC: could not switch camera: $errorDescription")
-                }
-            },
-            nextName,
-        )
+            override fun onCameraSwitchError(errorDescription: String?) {
+                if (switchToken != null) pipeline?.endCameraSwitch(switchToken)
+                Timber.w("MatrixRTC: could not switch camera: $errorDescription")
+            }
+        }
+        runCatchingExceptions { cameraCapturer.switchCamera(handler, nextName) }
+            .onFailure { if (switchToken != null) pipeline?.endCameraSwitch(switchToken) }
+            .getOrThrow()
     }
 
     /**
@@ -192,6 +202,7 @@ internal class CameraVideoCapture(
      * context.
      */
     fun stop() {
+        effectPipeline?.stop()
         capturer?.let { cameraCapturer ->
             runCatchingExceptions { cameraCapturer.stopCapture() }
                 .onFailure { Timber.w(it, "MatrixRTC: camera did not stop cleanly") }
@@ -244,21 +255,29 @@ internal class CameraVideoCapture(
         }
 
         override fun onFrameCaptured(frame: VideoFrame) {
-            val track = track
             val buffer = frame.buffer
             val size = CameraCaptureFormat.scaledToShortEdge(buffer.width, buffer.height, outputShortEdge)
             if (size.width == buffer.width && size.height == buffer.height) {
-                publisher.publish(track, frame)
+                publishCameraFrame(frame)
                 return
             }
             // The layers were declared for this size, and LiveKit scales whatever arrives by the
             // declared factors. On a texture this only changes the transform; toI420 reads back the smaller size.
             val scaled = VideoFrame(buffer.cropAndScale(0, 0, buffer.width, buffer.height, size.width, size.height), frame.rotation, frame.timestampNs)
             try {
-                publisher.publish(track, scaled)
+                publishCameraFrame(scaled)
             } finally {
                 scaled.release()
             }
+        }
+    }
+
+    private fun publishCameraFrame(frame: VideoFrame) {
+        val pipeline = effectPipeline
+        if (pipeline == null) {
+            publisher.publish(track, frame)
+        } else {
+            pipeline.publish(frame)
         }
     }
 
