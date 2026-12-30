@@ -766,44 +766,42 @@ internal class DefaultElementCallController(
     }
 
     override fun setCameraPermissionGranted(granted: Boolean) {
+        val attemptId = _state.value?.attemptId ?: return
         scope.launch {
-            val isUpFrontAnswer = isUpFrontCameraAnswerPending
-            isUpFrontCameraAnswerPending = false
-            updateState { it.copy(isCameraPermissionGranted = granted, isCameraPermissionRefused = !granted) }
-            if (!granted) {
-                // Off from the refusal, not from when media connects (042 R10); a running call's own flow already says off.
-                if (call == null) {
-                    joinsWithCamera = false
-                    updateState { it.copy(isCameraEnabled = false) }
-                    syncCamera()
-                }
-                return@launch
+            val session = mutex.withLock {
+                val current = _state.value ?: return@launch
+                if (current.attemptId != attemptId || current.connection == ElementCallConnection.Ended) return@launch
+                applyCameraPermission(granted)
             }
-            // Only recorded in the lobby: the service would post an ongoing call that does not exist (045 R46), and the tap
-            // that asked turns the camera on itself.
-            if (_state.value?.connection is ElementCallConnection.Lobby) {
+            if (session != null) {
+                session.setCameraEnabled(true)
+            } else if (_state.value?.attemptId == attemptId) {
                 syncCamera()
-                return@launch
             }
-            // Started again, not for the first time: the service is already running for the
-            // microphone, and this is what lets it add the camera type it could not claim before.
-            // Without it, capture stops the moment the call is backgrounded.
-            hasStartedForegroundService = true
-            platform.startForegroundService(isProjecting = projectionRequested)
-            // Turned on as soon as it is granted: once a call is running, the only way to reach this
-            // is having just tapped the camera button, and making the user tap it again would be an
-            // odd reward for saying yes.
-            //
-            // Only once one is running, though. Before that a grant is not an ask - a host may answer
-            // this up front, as the screen does for a video call, and on an audio call that would
-            // start a camera nobody reached for - so what the call joins with is recorded by the
-            // button, in setCameraEnabled, and nowhere else. The up-front answer can also land once
-            // the call is running, and then it starts the camera only if the call joins with it.
-            // A permission callback is not consent to publish a camera-off answer. The camera
-            // button explicitly calls setCameraEnabled(true) after a successful permission request.
-            if (_state.value?.callData?.startVideoMuted == true || (isUpFrontAnswer && !joinsWithCamera)) return@launch
-            call?.setCameraEnabled(true)
         }
+    }
+
+    private fun applyCameraPermission(granted: Boolean): MatrixRtcMediaSession? {
+        val isUpFrontAnswer = isUpFrontCameraAnswerPending
+        isUpFrontCameraAnswerPending = false
+        updateState { it.copy(isCameraPermissionGranted = granted, isCameraPermissionRefused = !granted) }
+        if (!granted) {
+            // A running call's own flow already says off (042 R10).
+            if (call == null) {
+                joinsWithCamera = false
+                updateState { it.copy(isCameraEnabled = false) }
+            }
+            return null
+        }
+        // The lobby has no ongoing call to announce (045 R46).
+        if (_state.value?.connection is ElementCallConnection.Lobby) return null
+        // Add the camera service type so capture can continue in the background.
+        hasStartedForegroundService = true
+        platform.startForegroundService(isProjecting = projectionRequested)
+        // An up-front grant is not consent to publish a camera-off answer. An explicit camera
+        // tap calls setCameraEnabled(true) itself after permission is granted.
+        if (_state.value?.callData?.startVideoMuted == true || (isUpFrontAnswer && !joinsWithCamera)) return null
+        return call
     }
 
     override fun setMicrophoneMuted(muted: Boolean) {

@@ -1858,6 +1858,19 @@ class DefaultElementCallControllerTest {
     }
 
     @Test
+    fun `a queued camera grant cannot start the service or follow a redial`() = runTest {
+        val platform = FakeElementCallPlatform()
+        val controller = createController(platform = platform)
+        val request = requireNotNull(controller.state.value).callData
+        controller.hangUp()
+        controller.startCall(request)
+        controller.setCameraPermissionGranted(true)
+        runCurrent()
+        assertThat(requireNotNull(controller.state.value).isCameraPermissionGranted).isFalse()
+        assertThat(platform.startForegroundServiceCount).isEqualTo(0)
+    }
+
+    @Test
     fun `granting the camera permission turns the camera on`() = runTest {
         val rtcClient = FakeMatrixRtcClient()
         val controller = createController(rtcClient = rtcClient)
