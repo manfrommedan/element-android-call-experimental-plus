@@ -68,6 +68,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -109,6 +110,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -146,6 +148,12 @@ internal class DefaultElementCallController(
     private val ownUserId: UserId,
 ) : ElementCallController {
     private val mutex = Mutex()
+    private class PendingStart(val request: ElementCallData) {
+        val id = UUID.randomUUID().toString()
+        val ready = CompletableDeferred<Unit>()
+    }
+
+    private val pendingStart = AtomicReference<PendingStart?>()
 
     private val _state = MutableStateFlow<ElementCallSnapshot?>(null)
 
@@ -416,13 +424,18 @@ internal class DefaultElementCallController(
      * until the host answers with [setMicrophonePermissionGranted] - only an Activity can ask for a permission.
      */
     override fun startCall(callData: ElementCallData) {
+        val pending = PendingStart(callData)
+        if (!pendingStart.compareAndSet(null, pending)) return
         scope.launch {
-            if (_state.value?.connection is ElementCallConnection.Lobby) {
+            if (pendingStart.get() !== pending) return@launch
+            val previous = _state.value
+            if (previous?.connection is ElementCallConnection.Lobby) {
                 Timber.i("ElementCall: a call was requested for ${callData.roomId} over a lobby, closing the lobby")
                 // Awaited: the core frees a room only once it is shut, and the new call may be in the same room (045 C23).
-                endCall(leave = false)
+                endCall(leave = false, expectedAttemptId = previous.attemptId)
             }
             mutex.withLock {
+                if (pendingStart.get() !== pending) return@withLock
                 if (_state.value != null) {
                     Timber.w("ElementCall: a call is already running, ignoring start for ${callData.roomId}")
                     return@withLock
@@ -435,7 +448,7 @@ internal class DefaultElementCallController(
                 isFromLobby = showsLobby
                 _state.value = ElementCallSnapshot(
                     callData = callData,
-                    attemptId = UUID.randomUUID().toString(),
+                    attemptId = pending.id,
                     connection = if (showsLobby) {
                         ElementCallConnection.Lobby(
                             memberCount = null,
@@ -452,6 +465,7 @@ internal class DefaultElementCallController(
                     isCameraEnabled = false,
                     isCameraSwitchAvailable = platform.isCameraSwitchAvailable(),
                 )
+                pendingStart.compareAndSet(pending, null)
                 joinsWithCamera = false
                 // Treat a camera-off answer exactly like an explicit off tap before joining.
                 isCameraChosenByUser = callData.startVideoMuted
@@ -475,7 +489,22 @@ internal class DefaultElementCallController(
                     reporter = ElementCallAnalyticsReporter(analytics, platform::elapsedRealtimeMs, undecidedCallKind = { callKindOf(callData.isDm) })
                 }
             }
+        }.invokeOnCompletion {
+            pendingStart.compareAndSet(pending, null)
+            pending.ready.complete(Unit)
         }
+    }
+
+    override fun cancelStart(callData: ElementCallData) {
+        val pending = pendingStart.get()
+        val id = if (pending != null && pending.request === callData) {
+            pendingStart.compareAndSet(pending, null)
+            pending.id
+        } else {
+            _state.value?.takeIf { it.callData === callData }?.attemptId ?: return
+        }
+        // If publication already passed the pending check, wait for the same mutex and undo it.
+        scope.launch { endCall(leave = true, expectedAttemptId = id, startCancelled = true) }
     }
 
     private fun reportCallStarted(callData: ElementCallData) {
@@ -723,9 +752,14 @@ internal class DefaultElementCallController(
      * `AudioRecord` would fail anyway. In the lobby the answer is only recorded: a refusal disables Join (045 R27).
      */
     override fun setMicrophonePermissionGranted(granted: Boolean) {
+        // Legacy hosts can send a grant immediately after startCall, before the first snapshot.
+        val pending = pendingStart.get()
+        val attemptId = _state.value?.attemptId ?: pending?.id ?: return
         scope.launch {
+            if (pending?.id == attemptId) pending.ready.await()
             mutex.withLock {
                 val current = _state.value ?: return@withLock
+                if (current.attemptId != attemptId || current.connection == ElementCallConnection.Ended) return@withLock
                 if (current.connection is ElementCallConnection.Lobby) {
                     Timber.i("ElementCall: microphone ${if (granted) "granted" else "refused"} in the lobby")
                     // After a refused microphone the camera is off, and a tap on it asks (R26).
@@ -852,15 +886,23 @@ internal class DefaultElementCallController(
      * honest - a camera that refuses to start puts it back off.
      */
     override fun setCameraEnabled(enabled: Boolean) {
+        val attemptId = _state.value?.attemptId ?: return
         scope.launch {
-            val call = call
-            if (call == null) {
-                joinsWithCamera = enabled
-                isCameraChosenByUser = true
-                updateState { it.copy(isCameraEnabled = enabled) }
+            val session = mutex.withLock {
+                val current = _state.value ?: return@launch
+                if (current.attemptId != attemptId || current.connection == ElementCallConnection.Ended) return@launch
+                val active = call
+                if (active == null) {
+                    joinsWithCamera = enabled
+                    isCameraChosenByUser = true
+                    updateState { it.copy(isCameraEnabled = enabled) }
+                }
+                active
+            }
+            if (session != null) {
+                session.setCameraEnabled(enabled)
+            } else if (_state.value?.attemptId == attemptId) {
                 syncCamera()
-            } else {
-                call.setCameraEnabled(enabled)
             }
         }
     }
@@ -1395,7 +1437,7 @@ internal class DefaultElementCallController(
      * Safe to call twice and safe to call with no call running - both happen, because a call can end
      * from the far end and from the user's hang-up at the same moment.
      */
-    private suspend fun endCall(leave: Boolean, expectedAttemptId: String? = null) {
+    private suspend fun endCall(leave: Boolean, expectedAttemptId: String? = null, startCancelled: Boolean = false) {
         val leavingRoom: MatrixRtcRoom?
         val leavingRtcCall: MatrixRtcCall?
         val leavingCall: MatrixRtcMediaSession?
@@ -1412,7 +1454,8 @@ internal class DefaultElementCallController(
             joinLeaveSoundPolicy?.silence()
             raisedHandSoundPolicy?.silence()
             endedCallData = _state.value?.callData
-            wasConnectedDirectCall = endedCallData?.hasDirectFeedback == true && _state.value?.connectedAtElapsedMs != null
+            val connectedAt = _state.value?.connectedAtElapsedMs
+            wasConnectedDirectCall = endedCallData?.hasDirectFeedback == true && connectedAt != null
             // Before any teardown (044 R13, C3). An end the core already reported has made these no-ops; one it has set but
             // the status observer has not reached yet is still the core's.
             val reportedEnd = (rtcCall?.status?.value as? MatrixRtcCallStatus.Ended)?.reason
@@ -1464,8 +1507,14 @@ internal class DefaultElementCallController(
             // Serialize the host's end/start notifications, not the network leave or end sound.
             if (hasReportedCallStarted) {
                 hasReportedCallStarted = false
+                if (!startCancelled && connectedAt != null && endedCallData != null) {
+                    releaseResource("connected duration") {
+                        lifecycleListener.onCallDuration(endedCallData, (platform.elapsedRealtimeMs() - connectedAt).coerceAtLeast(0))
+                    }
+                }
                 releaseResource("call lifecycle") {
-                    lifecycleListener.onCallEnded(endedCallData, reportedEnd?.toEndReason() ?: ElementCallEndReason.LEFT)
+                    val reason = if (startCancelled) ElementCallEndReason.START_CANCELLED else reportedEnd?.toEndReason() ?: ElementCallEndReason.LEFT
+                    lifecycleListener.onCallEnded(endedCallData, reason)
                 }
             }
         }

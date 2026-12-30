@@ -25,6 +25,11 @@ class FakeElementCallLifecycleListener(
     val joinedCalls = mutableListOf<ElementCallData>()
     val endedCalls = mutableListOf<ElementCallData?>()
     val endReasons = mutableListOf<ElementCallEndReason>()
+    val connectedDurationsMs = mutableListOf<Long>()
+
+    override fun onCallDuration(callData: ElementCallData, durationMs: Long) {
+        connectedDurationsMs += durationMs
+    }
 
     override fun onCallStarted(callData: ElementCallData) {
         startedCalls += callData

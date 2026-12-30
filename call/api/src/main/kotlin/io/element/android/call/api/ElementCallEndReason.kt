@@ -35,4 +35,7 @@ enum class ElementCallEndReason {
 
     /** The connection to the media server closed and did not come back. */
     CONNECTION_CLOSED,
+
+    /** The host could not open the call screen. This is not a user decline. */
+    START_CANCELLED,
 }

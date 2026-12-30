@@ -35,6 +35,9 @@ interface ElementCallLifecycleListener {
     /** The call is joined, before its media connects: whatever was ringing for it has been answered. */
     fun onCallJoined(callData: ElementCallData)
 
+    /** Connected time on the monotonic clock, reported before onCallEnded for an established call. */
+    fun onCallDuration(callData: ElementCallData, durationMs: Long) = Unit
+
     /**
      * The call is over, whichever side ended it, and why. [callData] is what [onCallStarted] received, or null
      * in the one case a call is torn down before it had a snapshot.

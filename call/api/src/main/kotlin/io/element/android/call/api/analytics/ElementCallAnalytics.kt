@@ -124,7 +124,7 @@ private fun ElementCallAnalyticsEvent.ownProperties(): Map<String, Any> = when (
 /** The spec's spelling of each end reason; exhaustive, so a new reason does not compile until it has one. */
 private val ElementCallEndReason.wireValue: String
     get() = when (this) {
-        ElementCallEndReason.LEFT -> "left"
+        ElementCallEndReason.LEFT, ElementCallEndReason.START_CANCELLED -> "left"
         ElementCallEndReason.DECLINED -> "declined"
         ElementCallEndReason.UNANSWERED -> "unanswered"
         ElementCallEndReason.RING_NOT_SENT -> "ringNotSent"

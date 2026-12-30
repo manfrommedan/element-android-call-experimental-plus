@@ -81,6 +81,11 @@ interface ElementCallController {
      */
     fun startCall(callData: ElementCallData)
 
+    /** Roll back this exact launch request, including a start still queued behind a lobby shutdown. */
+    fun cancelStart(callData: ElementCallData) {
+        if (state.value?.callData === callData) hangUp()
+    }
+
     /**
      * Start or join from the lobby, as its button says at the tap: only "Start group call" notifies the room (045 R21,
      * R57). Ignored outside a lobby that has loaded, or with the microphone refused (R27).

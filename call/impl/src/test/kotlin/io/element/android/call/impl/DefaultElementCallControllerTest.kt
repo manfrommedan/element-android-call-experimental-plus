@@ -1858,6 +1858,84 @@ class DefaultElementCallControllerTest {
     }
 
     @Test
+    fun `neither microphone answer nor the camera tap can follow a queued redial`() = runTest {
+        for (granted in listOf(false, true)) {
+            val platform = FakeElementCallPlatform()
+            val controller = createController(platform = platform)
+            val previous = requireNotNull(controller.state.value)
+            controller.hangUp()
+            controller.startCall(previous.callData)
+            controller.setMicrophonePermissionGranted(granted)
+            controller.setCameraPermissionGranted(true)
+            controller.setCameraEnabled(true)
+            runCurrent()
+            val next = requireNotNull(controller.state.value)
+            assertThat(next.attemptId).isNotEqualTo(previous.attemptId)
+            assertThat(next.connection).isEqualTo(ElementCallConnection.RequestingPermission)
+            assertThat(next.isMicrophonePermissionGranted).isFalse()
+            assertThat(next.isCameraEnabled).isFalse()
+            assertThat(platform.startForegroundServiceCount).isEqualTo(0)
+        }
+    }
+
+    @Test
+    fun `cancelling a queued start does not publish it or consume a retry grant`() = runTest {
+        val controller = createController()
+        val request = requireNotNull(controller.state.value).callData
+        controller.hangUp()
+        runCurrent()
+        controller.startCall(request)
+        controller.setMicrophonePermissionGranted(false)
+        controller.cancelStart(request)
+        val retry = request.copy()
+        controller.startCall(retry)
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val active = requireNotNull(controller.state.value)
+        assertThat(active.callData).isSameInstanceAs(retry)
+        assertThat(active.isMicrophonePermissionGranted).isTrue()
+        controller.cancelStart(request)
+        runCurrent()
+        assertThat(controller.state.value?.attemptId).isEqualTo(active.attemptId)
+    }
+
+    @Test
+    fun `connected duration excludes ringing and is reported once`() = runTest {
+        val platform = FakeElementCallPlatform()
+        val listener = FakeElementCallLifecycleListener()
+        val call = FakeMatrixRtcCall(A_ROOM_ID, "m.call#room")
+        call.status.value = MatrixRtcCallStatus.Calling(
+            callee = UserId("@callee:example.org"),
+            ring = MatrixRtcRingPhase.Ringing(sentAtMs = 0L, lifetimeMs = 90_000L),
+            media = MatrixRtcMediaPhase.Connected(degraded = false),
+        )
+        val rtc = FakeMatrixRtcClient(joinResult = { Result.success(call) })
+        val controller = createController(platform = platform, lifecycleListener = listener, rtcClient = rtc, roomIsDm = true)
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        platform.elapsedRealtimeMs = 8_000L
+        assertThat(controller.state.value?.connectedAtElapsedMs).isNull()
+        call.status.value = MatrixRtcCallStatus.Connected(sinceMs = platform.currentTimeMs(), degraded = false)
+        runCurrent()
+        platform.elapsedRealtimeMs = 12_500L
+        controller.hangUp()
+        controller.hangUp()
+        runCurrent()
+        assertThat(listener.connectedDurationsMs).containsExactly(4_500L)
+    }
+
+    @Test
+    fun `rolling back a published snapshot is distinct from user hangup`() = runTest {
+        val listener = FakeElementCallLifecycleListener()
+        val controller = createController(lifecycleListener = listener)
+        controller.cancelStart(requireNotNull(controller.state.value).callData)
+        runCurrent()
+        assertThat(controller.state.value).isNull()
+        assertThat(listener.endReasons).containsExactly(ElementCallEndReason.START_CANCELLED)
+        assertThat(listener.connectedDurationsMs).isEmpty()
+    }
+
+    @Test
     fun `a queued camera grant cannot start the service or follow a redial`() = runTest {
         val platform = FakeElementCallPlatform()
         val controller = createController(platform = platform)
