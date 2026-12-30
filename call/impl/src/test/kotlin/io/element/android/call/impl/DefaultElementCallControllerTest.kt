@@ -596,6 +596,52 @@ class DefaultElementCallControllerTest {
     }
 
     @Test
+    fun `Native Plus ringback follows the confirmed output until answer`() = runTest {
+        val headset = aBluetoothHeadset()
+        for (voice in listOf(true, false)) {
+            for (bluetooth in listOf(true, false)) {
+                val devices = FakeCallAudioDeviceController(listOfNotNull(headset.takeIf { bluetooth }, anEarpiece(), aSpeaker()))
+                val call = FakeMatrixRtcCall(A_ROOM_ID, "m.call#room")
+                call.status.value = MatrixRtcCallStatus.Calling(
+                    UserId("@callee:example.org"),
+                    MatrixRtcRingPhase.Ringing(0L, 90_000L),
+                    MatrixRtcMediaPhase.Connecting,
+                )
+                val platform = FakeElementCallPlatform()
+                val controller = createController(
+                    rtcClient = FakeMatrixRtcClient(joinResult = { Result.success(call) }),
+                    audioDeviceController = devices,
+                    platform = platform,
+                    isAudioCall = voice,
+                    roomIsDm = true,
+                    nativePlus = true,
+                )
+                controller.setMicrophonePermissionGranted(true)
+                runCurrent()
+                val renderer = platform.soundEffectRenderers.single()
+                val expected = when {
+                    bluetooth -> headset
+                    voice -> anEarpiece()
+                    else -> aSpeaker()
+                }
+                assertThat(renderer.ringbackOutput).isEqualTo(expected)
+                assertThat(controller.state.value?.selectedAudioDevice).isEqualTo(expected)
+                devices.selectedDevice.value = null
+                runCurrent()
+                assertThat(renderer.ringbackOutput).isNull()
+                controller.selectAudioDevice(if (voice) aSpeaker() else anEarpiece())
+                runCurrent()
+                assertThat(renderer.ringbackOutput).isEqualTo(if (voice) aSpeaker() else anEarpiece())
+                call.status.value = MatrixRtcCallStatus.Connected(0L, degraded = false)
+                runCurrent()
+                assertThat(renderer.ringbackOutput).isNull()
+                controller.hangUp()
+                runCurrent()
+            }
+        }
+    }
+
+    @Test
     fun `native plus starts ringback only after sending and replaces it with one cue on answer`() = runTest {
         val callee = UserId("@callee:example.org")
         val call = FakeMatrixRtcCall(A_ROOM_ID, "m.call#room")
@@ -1183,6 +1229,27 @@ class DefaultElementCallControllerTest {
         runCurrent()
         assertThat(devices.selectedDevice.value).isEqualTo(aSpeaker())
         assertThat(devices.startCount).isEqualTo(1)
+    }
+
+    @Test
+    fun `Native Plus restores the voice output after microphone startup switches to speaker`() = runTest {
+        for (headset in listOf(null, aBluetoothHeadset())) {
+            val joined = FakeMatrixRtcCall(A_ROOM_ID, "m.call#room")
+            val devices = FakeCallAudioDeviceController(listOfNotNull(headset, anEarpiece(), aSpeaker()))
+            joined.onConnectMedia = { devices.selectedDevice.value = aSpeaker() }
+            val controller = createController(
+                rtcClient = FakeMatrixRtcClient(joinResult = { Result.success(joined) }),
+                audioDeviceController = devices,
+                isAudioCall = true,
+                nativePlus = true,
+                roomIsDm = true,
+            )
+            controller.setMicrophonePermissionGranted(true)
+            runCurrent()
+            assertThat(devices.selectedDevice.value).isEqualTo(headset ?: anEarpiece())
+            controller.hangUp()
+            runCurrent()
+        }
     }
 
     @Test

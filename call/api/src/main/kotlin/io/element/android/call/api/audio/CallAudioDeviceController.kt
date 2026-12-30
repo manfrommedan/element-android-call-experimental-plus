@@ -48,11 +48,9 @@ interface CallAudioDeviceController {
     fun preferSpeakerForVideo(enabled: Boolean) {
         val current = selectedDevice.value?.type
         if (current != null && current != CallAudioDeviceType.SPEAKER && current != CallAudioDeviceType.EARPIECE) return
-        if (enabled) {
-            devices.value.firstOrNull { it.type != CallAudioDeviceType.SPEAKER && it.type != CallAudioDeviceType.EARPIECE }?.let {
-                select(it)
-                return
-            }
+        devices.value.firstOrNull { !it.type.isBuiltIn }?.let {
+            select(it)
+            return
         }
         val target = if (enabled) CallAudioDeviceType.SPEAKER else CallAudioDeviceType.EARPIECE
         if (current != target) devices.value.firstOrNull { it.type == target }?.let(::select)

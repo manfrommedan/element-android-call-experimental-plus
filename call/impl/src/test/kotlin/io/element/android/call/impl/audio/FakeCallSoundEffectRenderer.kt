@@ -7,6 +7,9 @@
 
 package io.element.android.call.impl.audio
 
+import io.element.android.call.api.audio.CallAudioDevice
+import kotlinx.coroutines.awaitCancellation
+
 internal class FakeCallSoundEffectRenderer(initialVolume: Float = 0.5f) : CallSoundEffectRenderer {
     /** The level the effects play at now. */
     var volume = initialVolume
@@ -44,6 +47,20 @@ internal class FakeCallSoundEffectRenderer(initialVolume: Float = 0.5f) : CallSo
 
     override fun startLoop(sound: CallSoundEffect) {
         looping = sound
+    }
+
+    var ringbackOutput: CallAudioDevice? = null
+        private set
+
+    override suspend fun playRoutedRingback(output: CallAudioDevice) {
+        ringbackOutput = output
+        startLoop(CallSoundEffect.DIRECT_RINGBACK)
+        try {
+            awaitCancellation()
+        } finally {
+            ringbackOutput = null
+            stopLoop()
+        }
     }
 
     override fun stopLoop() {

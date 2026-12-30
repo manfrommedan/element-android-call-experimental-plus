@@ -131,11 +131,11 @@ internal fun CallLobbySummary(state: ElementCallScreenState, modifier: Modifier 
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val muted = state.isMicrophoneMuted || ready.joinUnavailableReason == ElementCallLobbyJoinBlock.MICROPHONE_REFUSED
+                val cameraOn = ready.camera == ElementCallLobbyCamera.ON
                 Icon(
-                    imageVector = if (muted) ElementCallTheme.icons.microphoneOff else ElementCallTheme.icons.microphoneOn,
-                    contentDescription = if (muted) stringResource(R.string.element_call_a11y_microphone_muted) else null,
-                    tint = if (muted) ElementCallTheme.colors.iconCritical else ElementCallTheme.colors.iconAccent,
+                    imageVector = if (cameraOn) ElementCallTheme.icons.cameraOn else ElementCallTheme.icons.cameraOff,
+                    contentDescription = null,
+                    tint = if (cameraOn) ElementCallTheme.colors.iconAccent else ElementCallTheme.colors.iconSecondary,
                     modifier = Modifier.size(18.dp),
                 )
                 val camera = when (ready.camera) {

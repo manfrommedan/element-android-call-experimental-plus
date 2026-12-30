@@ -31,13 +31,6 @@ class CommunicationDeviceTest : RobolectricTest() {
     private val headset = device(1, AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
     private val speaker = device(2, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
 
-    // Robolectric's builder leaves every port with ID zero and a null name, which Android cannot read.
-    private fun device(id: Int, type: Int): AudioDeviceInfo = AudioDeviceInfoBuilder.newBuilder().setType(type).build().also {
-        val port = ReflectionHelpers.getField<Any>(it, "mPort")
-        ReflectionHelpers.setField(port, "mName", "Device $id")
-        ReflectionHelpers.setField(ReflectionHelpers.getField<Any>(port, "mHandle"), "mId", id)
-    }
-
     @After
     fun tearDown() {
         platform.lockCommunicationDevice(false)
@@ -103,10 +96,68 @@ class CommunicationDeviceTest : RobolectricTest() {
     }
 
     @Test
+    fun `unplugging falls through Bluetooth and wired to the current call mode without waiting for timeout`() {
+        val ear = device(3, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+        val wired = device(4, AudioDeviceInfo.TYPE_WIRED_HEADSET)
+        for (video in listOf(false, true)) {
+            platform.setAvailableCommunicationDevices(listOf(ear, speaker, wired, headset))
+            controller.start(preferLoudspeaker = !video, nativePlus = true)
+            controller.preferSpeakerForVideo(video)
+            assertThat(audio.communicationDevice).isEqualTo(headset)
+            platform.removeAvailableCommunicationDevice(headset, true)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertThat(audio.communicationDevice).isEqualTo(wired)
+            platform.removeAvailableCommunicationDevice(wired, true)
+            shadowOf(Looper.getMainLooper()).idle()
+            val expected = if (video) speaker else ear
+            assertThat(audio.communicationDevice).isEqualTo(expected)
+            assertThat(controller.selectedDevice.value?.id).isEqualTo(expected.id)
+            controller.stop()
+        }
+    }
+
+    @Test
+    fun `plugging in wired then Bluetooth upgrades both voice and video and preserves manual selection on unplug`() {
+        val ear = device(3, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+        val wired = device(4, AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+        for (video in listOf(false, true)) {
+            platform.setAvailableCommunicationDevices(listOf(ear, speaker))
+            controller.start(preferLoudspeaker = video, nativePlus = true)
+            assertThat(audio.communicationDevice).isEqualTo(if (video) speaker else ear)
+            for (output in listOf(wired, headset)) {
+                platform.addAvailableCommunicationDevice(output, true)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertThat(audio.communicationDevice).isEqualTo(output)
+                assertThat(controller.selectedDevice.value?.id).isEqualTo(output.id)
+            }
+            controller.select(controller.devices.value.single { it.id == ear.id })
+            platform.removeAvailableCommunicationDevice(headset, true)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertThat(audio.communicationDevice).isEqualTo(ear)
+            controller.stop()
+        }
+    }
+
+    @Test
+    fun `platform fallback to ear before the removal callback cannot steal a video call`() {
+        val ear = device(3, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+        platform.setAvailableCommunicationDevices(listOf(ear, speaker, headset))
+        controller.start(preferLoudspeaker = true, nativePlus = true)
+        assertThat(audio.setCommunicationDevice(ear)).isTrue()
+        platform.callOnCommunicationDeviceChangedListeners(ear)
+        shadowOf(Looper.getMainLooper()).idle()
+        platform.removeAvailableCommunicationDevice(headset, true)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertThat(audio.communicationDevice).isEqualTo(speaker)
+        assertThat(controller.selectedDevice.value?.id).isEqualTo(speaker.id)
+    }
+
+    @Test
     fun `platform changes update the route but queued events cannot revive a stopped call`() {
         platform.setAvailableCommunicationDevices(listOf(headset, speaker))
         controller.start(preferLoudspeaker = false, nativePlus = true)
         assertThat(controller.selectedDevice.value?.type).isEqualTo(CallAudioDeviceType.BLUETOOTH)
+        assertThat(audio.setCommunicationDevice(speaker)).isTrue()
         platform.callOnCommunicationDeviceChangedListeners(speaker)
         shadowOf(Looper.getMainLooper()).idle()
         assertThat(controller.selectedDevice.value?.type).isEqualTo(CallAudioDeviceType.SPEAKER)
@@ -117,4 +168,12 @@ class CommunicationDeviceTest : RobolectricTest() {
         assertThat(controller.devices.value).isEmpty()
         assertThat(audio.communicationDevice).isNull()
     }
+}
+
+// Robolectric's builder leaves every port with ID zero and a null name, which Android cannot read.
+internal fun device(id: Int, type: Int): AudioDeviceInfo = AudioDeviceInfoBuilder.newBuilder().setType(type).build().also {
+    val port = ReflectionHelpers.getField<Any>(it, "mPort")
+    ReflectionHelpers.setField(port, "mRole", 2) // AudioPort.ROLE_SINK
+    ReflectionHelpers.setField(port, "mName", "Device $id")
+    ReflectionHelpers.setField(ReflectionHelpers.getField<Any>(port, "mHandle"), "mId", id)
 }

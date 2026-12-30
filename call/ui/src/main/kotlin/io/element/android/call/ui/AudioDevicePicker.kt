@@ -26,6 +26,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,13 +74,25 @@ fun AudioDevicePicker(
                 color = ElementCallTheme.colors.textPrimary,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             )
-            devices.forEach { device ->
+            // Routing priority changes with the call mode. Keep the menu in a stable order.
+            val outputs = remember(devices, nativePlus) {
+                if (!nativePlus) return@remember devices
+                devices.sortedBy {
+                    when (it.type) {
+                        CallAudioDeviceType.SPEAKER -> 0
+                        CallAudioDeviceType.EARPIECE -> 1
+                        CallAudioDeviceType.BLUETOOTH -> 3
+                        else -> 2
+                    }
+                }
+            }
+            outputs.forEach { device ->
                 AudioDeviceRow(
                     device = device,
                     isSelected = device.id == selectedDevice?.id && device.type == selectedDevice.type,
                     nativePlus = nativePlus,
                     onClick = {
-                        onSelect(device)
+                        if (!nativePlus || device.id != selectedDevice?.id || device.type != selectedDevice.type) onSelect(device)
                         onDismiss()
                     },
                 )
@@ -116,18 +129,15 @@ private fun AudioDeviceRow(
             Text(
                 text = device.label(),
                 style = if (active) ElementCallTheme.typography.bodyMdMedium else ElementCallTheme.typography.bodyMdRegular,
-                color = colors.textPrimary,
+                color = if (active) colors.iconAccent else colors.textPrimary,
                 maxLines = if (nativePlus) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (active) {
-                Text(stringResource(R.string.element_call_output_active_android), style = ElementCallTheme.typography.bodySmMedium, color = colors.iconAccent)
-            }
         }
         if (isSelected) {
             Icon(
                 imageVector = ElementCallTheme.icons.selected,
-                contentDescription = stringResource(R.string.element_call_a11y_selected),
+                contentDescription = stringResource(if (nativePlus) R.string.element_call_output_active_android else R.string.element_call_a11y_selected),
                 tint = ElementCallTheme.colors.iconAccent,
                 modifier = Modifier.size(20.dp),
             )

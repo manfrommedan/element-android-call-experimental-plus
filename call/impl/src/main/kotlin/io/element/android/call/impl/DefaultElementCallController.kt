@@ -534,7 +534,10 @@ internal class DefaultElementCallController(
             launch(start = CoroutineStart.UNDISPATCHED) {
                 audioDeviceController.devices.collect { value -> updateState { it.copy(audioDevices = value.toImmutableList()) } }
             }
-            audioDeviceController.selectedDevice.collect { value -> updateState { it.copy(selectedAudioDevice = value) } }
+            audioDeviceController.selectedDevice.collect { value ->
+                if (nativePlus && value?.type?.isBuiltIn == false) manualRouteAttempt = null
+                updateState { it.copy(selectedAudioDevice = value) }
+            }
         }
     }
 
@@ -956,7 +959,9 @@ internal class DefaultElementCallController(
     }
 
     override fun selectAudioDevice(device: CallAudioDevice) {
-        manualRouteAttempt = _state.value?.attemptId
+        // A headset stays selected across mode changes, but its unplug fallback must
+        // still follow the new mode. Only a built-in override should block that change.
+        manualRouteAttempt = _state.value?.attemptId?.takeIf { device.type.isBuiltIn }
         audioDeviceController.select(device)
     }
 
@@ -1289,15 +1294,23 @@ internal class DefaultElementCallController(
     private fun CoroutineScope.observeStatus(rtcCall: MatrixRtcCall, attempt: ElementCallAnalyticsReporter): Job = launch(start = CoroutineStart.UNDISPATCHED) {
         val attemptId = _state.value?.attemptId ?: return@launch
         val feedbackRenderer = soundEffectRenderer?.takeIf { _state.value?.callData?.hasDirectFeedback == true }
-        val ringback = if (feedbackRenderer != null) CallSoundEffect.DIRECT_RINGBACK else CallSoundEffect.RINGBACK
         val feedbackStatus = feedbackRenderer?.let { MutableStateFlow<MatrixRtcCallStatus>(MatrixRtcCallStatus.Connecting) }
         if (feedbackRenderer != null && feedbackStatus != null) {
             launch { playDirectCallFeedback(feedbackStatus, feedbackRenderer::playFeedback) }
+            launch {
+                combine(feedbackStatus, audioDeviceController.selectedDevice) { status, device ->
+                    device.takeIf { status is MatrixRtcCallStatus.Calling && status.ring is MatrixRtcRingPhase.Ringing }
+                }.distinctUntilChanged().collectLatest { output ->
+                    if (output != null) feedbackRenderer.playRoutedRingback(output)
+                }
+            }
         }
         rtcCall.status.collect { status ->
             // From the ring going out until it stops ringing, whatever stops it (030 R23).
             val isRinging = status is MatrixRtcCallStatus.Calling && status.ring is MatrixRtcRingPhase.Ringing
-            if (isRinging) soundEffectRenderer?.startLoop(ringback) else soundEffectRenderer?.stopLoop()
+            if (feedbackRenderer == null) {
+                if (isRinging) soundEffectRenderer?.startLoop(CallSoundEffect.RINGBACK) else soundEffectRenderer?.stopLoop()
+            }
             feedbackStatus?.value = status
             // First, before anything is torn down on an end (044 R13).
             attempt.status(status, participants = rtcCall.memberCount.value)
@@ -1391,8 +1404,8 @@ internal class DefaultElementCallController(
                     current?.attemptId == initial.attemptId && current != null && !current.prefersVoiceLayout &&
                         (current.callData.intent == MatrixRtcCallIntent.VIDEO || current.settledIntent == MatrixRtcCallIntent.VIDEO || current.isCameraEnabled)
                 }.distinctUntilChanged().collect { video ->
-                    if (video && manualRouteAttempt != initial.attemptId && this@DefaultElementCallController.call === call) {
-                        audioDeviceController.preferSpeakerForVideo(true)
+                    if (manualRouteAttempt != initial.attemptId && this@DefaultElementCallController.call === call) {
+                        audioDeviceController.preferSpeakerForVideo(video)
                     }
                 }
             }

@@ -9,17 +9,25 @@ package io.element.android.call.impl.audio
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.media.SoundPool
+import android.os.Build
 import android.os.SystemClock
 import androidx.annotation.RawRes
+import io.element.android.call.api.audio.CallAudioDevice
 import io.element.android.call.impl.R
 import io.element.android.call.impl.util.runCatchingExceptions
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 
@@ -51,6 +59,9 @@ internal interface CallSoundEffectRenderer {
 
     /** Loops [sound] back to back until [stopLoop]; already looping, it carries on. */
     fun startLoop(sound: CallSoundEffect)
+
+    /** Plays on a confirmed call output until cancelled by a route or call-state change. */
+    suspend fun playRoutedRingback(output: CallAudioDevice)
 
     /** Stops the loop at once, mid-sound if need be. */
     fun stopLoop()
@@ -116,6 +127,7 @@ internal class DefaultCallSoundEffectRenderer(
 
     private val soundIds = CallSoundEffect.entries
         .filter { directFeedback || !it.requiresDirectFeedback }
+        .filterNot { it == CallSoundEffect.DIRECT_RINGBACK && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P }
         .associateWith { soundPool.load(context, it.resId, 1) }
     private val reactionSoundIds = REACTION_SOUNDS.mapValues { (_, sound) -> reactionPool.load(context, sound.resId, 1) }
     private val durationsMs = mutableMapOf<Int, Long>()
@@ -162,6 +174,54 @@ internal class DefaultCallSoundEffectRenderer(
     // The ringback is the call still ringing, not an effect: it keeps its level whatever the effects volume (037 R23).
     private fun playLoop(sound: CallSoundEffect) {
         loopStreamId = soundPool.play(soundIds.getValue(sound), RINGBACK_VOLUME, RINGBACK_VOLUME, 1, LOOP_FOREVER, 1f)
+    }
+
+    override suspend fun playRoutedRingback(output: CallAudioDevice) {
+        // SoundPool cannot bind a stream to an output. Use the same asset and gain, but
+        // prepare the player only after the communication route has been confirmed.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            startLoop(CallSoundEffect.DIRECT_RINGBACK)
+            try {
+                awaitCancellation()
+            } finally {
+                stopLoop()
+            }
+        }
+        withContext(Dispatchers.Main.immediate) {
+            runCatchingExceptions {
+                val player = MediaPlayer()
+                try {
+                    val prepared = CompletableDeferred<Boolean>()
+                    player.setAudioAttributes(attributes)
+                    context.resources.openRawResourceFd(CallSoundEffect.DIRECT_RINGBACK.resId).use { fd ->
+                        player.setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
+                    }
+                    player.setOnPreparedListener { prepared.complete(true) }
+                    player.setOnErrorListener { _, _, _ ->
+                        prepared.complete(false)
+                        true
+                    }
+                    player.prepareAsync()
+                    check(prepared.await())
+                    val audio = checkNotNull(context.getSystemService(AudioManager::class.java))
+                    val outputs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        audio.availableCommunicationDevices
+                    } else {
+                        audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).asList()
+                    }
+                    val target = outputs.firstOrNull {
+                        it.id == output.id && it.type.toCallAudioDeviceType(nativePlus = true) == output.type
+                    } ?: return@runCatchingExceptions
+                    check(player.setPreferredDevice(target))
+                    player.isLooping = true
+                    player.setVolume(RINGBACK_VOLUME, RINGBACK_VOLUME)
+                    player.start()
+                    awaitCancellation()
+                } finally {
+                    player.release()
+                }
+            }.onFailure { Timber.w("CallAudio: could not play ringback on ${output.type}") }
+        }
     }
 
     override suspend fun playToEnd(sound: CallSoundEffect) {

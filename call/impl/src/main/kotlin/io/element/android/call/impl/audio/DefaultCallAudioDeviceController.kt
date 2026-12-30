@@ -12,6 +12,8 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import androidx.annotation.RequiresApi
 import androidx.core.content.getSystemService
@@ -58,6 +60,18 @@ class DefaultCallAudioDeviceController(
     private var preferLoudspeaker = false
     private var nativePlus = false
     private var legacySco: LegacyBluetoothSco? = null
+    private val routeHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var pendingRoute: CallAudioDevice? = null
+
+    // Android can move to the earpiece before it reports that the headset disappeared.
+    private var routedHeadset: CallAudioDevice? = null
+    private val routeTimeout = Runnable {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && pendingRoute != null && hasRegisteredCallbacks) {
+            val requested = pendingRoute
+            pendingRoute = null
+            if (requested?.type == CallAudioDeviceType.BLUETOOTH) recoverBluetoothRoute() else reconcilePlatformRoute()
+        }
+    }
 
     private var hasRegisteredCallbacks = false
     private var unregisterRouteListener: (() -> Unit)? = null
@@ -88,9 +102,8 @@ class DefaultCallAudioDeviceController(
         val listener = AudioManager.OnCommunicationDeviceChangedListener { device ->
             if (!active) return@OnCommunicationDeviceChangedListener
             Timber.d("CallAudio: platform routed to ${device?.type}")
-            val selected = device?.toCallAudioDevice(nativePlus)
-            _selectedDevice.value = selected
-            if (nativePlus) updateProximityWakeLock(selected)
+            // A queued callback can describe a route that has already been replaced.
+            if (nativePlus) publishPlatformRoute() else _selectedDevice.value = device?.toCallAudioDevice(false)
         }
         audioManager.addOnCommunicationDeviceChangedListener(context.mainExecutor, listener)
         return {
@@ -114,10 +127,11 @@ class DefaultCallAudioDeviceController(
             // for it. Only ever an upgrade though - it must not drag a deliberate speakerphone call
             // back to the earpiece just because the earpiece "appeared".
             val best = _devices.value.firstOrNull() ?: return
-            val current = legacySco?.device ?: _selectedDevice.value
+            val current = pendingRoute ?: legacySco?.device ?: _selectedDevice.value
             // An unrelated device callback must not undo an explicit speaker/earpiece choice.
             if (nativePlus && current != null && previous.any { it.id == best.id && it.type == best.type }) return
-            if (current == null || priorityOf(best.type) < priorityOf(current.type)) {
+            val newHeadset = nativePlus && !best.type.isBuiltIn && best.id != current?.id
+            if (current == null || newHeadset || priorityOf(best.type) < priorityOf(current.type)) {
                 select(best)
             }
         }
@@ -127,10 +141,12 @@ class DefaultCallAudioDeviceController(
             refreshDevices()
             // If what we were using has gone, fall to the next best rather than leaving the call
             // routed at nothing.
-            val current = legacySco?.device ?: _selectedDevice.value
+            val current = pendingRoute ?: legacySco?.device ?: routedHeadset ?: _selectedDevice.value
             if (current == null && !nativePlus) return
             if (current != null && _devices.value.any { it.id == current.id && (!nativePlus || it.type == current.type) }) return
             if (nativePlus) {
+                cancelPendingRoute()
+                routedHeadset = null
                 stopLegacySco()
                 _selectedDevice.value = null
                 updateProximityWakeLock(null)
@@ -146,7 +162,9 @@ class DefaultCallAudioDeviceController(
         // MODE_IN_COMMUNICATION for good.
         if (modeBeforeCall != null) {
             // A new call can inherit the route while the preceding call plays its end sound.
-            if (this.nativePlus != nativePlus || this.preferLoudspeaker != preferLoudspeaker) {
+            if (nativePlus || this.nativePlus || this.preferLoudspeaker != preferLoudspeaker) {
+                cancelPendingRoute()
+                routedHeadset = null
                 stopLegacySco()
                 this.nativePlus = nativePlus
                 this.preferLoudspeaker = preferLoudspeaker
@@ -177,6 +195,12 @@ class DefaultCallAudioDeviceController(
     override fun preferSpeakerForVideo(enabled: Boolean) {
         if (!nativePlus || !hasRegisteredCallbacks) return
         preferLoudspeaker = enabled
+        if (pendingRoute != null) {
+            refreshDevices()
+            val best = _devices.value.firstOrNull() ?: return
+            if (pendingRoute?.type?.isBuiltIn == true && pendingRoute?.id != best.id) select(best)
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) reconcilePlatformRoute() else refreshDevices()
         if (legacySco?.device != null) return
         super.preferSpeakerForVideo(enabled)
@@ -187,6 +211,7 @@ class DefaultCallAudioDeviceController(
         if (nativePlus && _devices.value.none { it.id == device.id && it.type == device.type }) return
         Timber.i("CallAudio: routing to ${device.type}")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            cancelPendingRoute()
             val target = audioManager.availableCommunicationDevices.firstOrNull {
                 it.id == device.id && (!nativePlus || it.type.toCallAudioDeviceType(nativePlus) == device.type)
             }
@@ -202,16 +227,15 @@ class DefaultCallAudioDeviceController(
             }
             if (!accepted) {
                 Timber.w("CallAudio: the platform refused to route to ${device.type}")
-                if (nativePlus) reconcilePlatformRoute()
-                if (nativePlus && preferLoudspeaker && device.type == CallAudioDeviceType.BLUETOOTH &&
-                    _selectedDevice.value?.type == CallAudioDeviceType.EARPIECE
-                ) {
-                    _devices.value.firstOrNull { it.type == CallAudioDeviceType.SPEAKER }?.let(::select)
+                if (nativePlus) {
+                    if (device.type == CallAudioDeviceType.BLUETOOTH) recoverBluetoothRoute() else reconcilePlatformRoute()
                 }
                 return
             }
             if (nativePlus) {
                 // A successful request is not confirmation that Bluetooth audio has moved yet.
+                pendingRoute = device
+                routeHandler.postDelayed(routeTimeout, 5_000L)
                 reconcilePlatformRoute()
                 return
             }
@@ -276,6 +300,8 @@ class DefaultCallAudioDeviceController(
     }
 
     override fun stop() {
+        cancelPendingRoute()
+        routedHeadset = null
         if (hasRegisteredCallbacks) {
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
             unregisterRouteListener?.invoke()
@@ -313,11 +339,46 @@ class DefaultCallAudioDeviceController(
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
+    private fun recoverBluetoothRoute() {
+        refreshDevices()
+        val actual = audioManager.communicationDevice?.toCallAudioDevice(true)
+        val fallback = _devices.value.firstOrNull { it.type != CallAudioDeviceType.BLUETOOTH }
+        if (actual?.type?.isBuiltIn != false && fallback != null) select(fallback) else reconcilePlatformRoute()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
     private fun reconcilePlatformRoute() {
         refreshDevices()
+        publishPlatformRoute()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun publishPlatformRoute() {
         val actual = audioManager.communicationDevice?.toCallAudioDevice(nativePlus)
-        _selectedDevice.value = actual
-        updateProximityWakeLock(actual)
+        val requested = pendingRoute
+        val confirmed = actual.takeIf { confirmRoute(it) }
+        if (confirmed != null && !confirmed.type.isBuiltIn) {
+            routedHeadset = confirmed
+        } else if (requested != null && confirmed != null) {
+            routedHeadset = null
+        }
+        _selectedDevice.value = confirmed
+        updateProximityWakeLock(confirmed)
+    }
+
+    // The old route may still be reported while Android is bringing up the new one.
+    // Do not play the first pulse on it or mark it selected in the picker.
+    private fun confirmRoute(actual: CallAudioDevice?): Boolean {
+        val pending = pendingRoute ?: return true
+        if (actual?.id != pending.id || actual.type != pending.type) return false
+        cancelPendingRoute()
+        return true
+    }
+
+    private fun cancelPendingRoute() {
+        if (pendingRoute == null) return
+        pendingRoute = null
+        routeHandler.removeCallbacks(routeTimeout)
     }
 
     private fun refreshDevices() {
@@ -327,10 +388,15 @@ class DefaultCallAudioDeviceController(
             @Suppress("DEPRECATION")
             audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter { it.isSink }
         }
-        _devices.value = raw
+        val outputs = raw
             .mapNotNull { it.toCallAudioDevice(nativePlus) }
             .distinctBy { it.id }
             .sortedBy { priorityOf(it.type) }
+        // Before Android 12, turning off speakerphone while wired routes to the jack,
+        // never the earpiece. Do not offer a choice the platform cannot honour.
+        val wired = nativePlus && Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            outputs.any { !it.type.isBuiltIn && it.type != CallAudioDeviceType.BLUETOOTH }
+        _devices.value = if (wired) outputs.filterNot { it.type == CallAudioDeviceType.EARPIECE } else outputs
     }
 
     /**

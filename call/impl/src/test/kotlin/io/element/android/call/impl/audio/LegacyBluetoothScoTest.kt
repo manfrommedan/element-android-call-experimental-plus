@@ -8,6 +8,7 @@
 package io.element.android.call.impl.audio
 
 import android.content.Intent
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Looper
 import androidx.core.content.getSystemService
@@ -35,6 +36,58 @@ class LegacyBluetoothScoTest : RobolectricTest() {
         onConnected = { connections++ },
         onUnavailable = { failures++ },
     )
+
+    @Test
+    fun `plugging in wired headphones replaces the earpiece until unplugged`() {
+        val platform = shadowOf(audio)
+        val controller = DefaultCallAudioDeviceController(context)
+        val ear = device(1, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+        val speaker = device(2, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        val wired = device(3, AudioDeviceInfo.TYPE_WIRED_HEADSET)
+        platform.setOutputDevices(listOf(ear, speaker))
+        try {
+            controller.start(preferLoudspeaker = false, nativePlus = true)
+            platform.addOutputDevice(wired, true)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertThat(controller.selectedDevice.value?.id).isEqualTo(wired.id)
+            assertThat(controller.devices.value.map { it.id }).containsExactly(wired.id, speaker.id)
+            platform.removeOutputDevice(wired, true)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertThat(controller.selectedDevice.value?.id).isEqualTo(ear.id)
+        } finally {
+            controller.stop()
+        }
+    }
+
+    @Test
+    fun `headset hot plug waits for SCO and disconnect restores the current mode`() {
+        val platform = shadowOf(audio)
+        val controller = DefaultCallAudioDeviceController(context)
+        val ear = device(1, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+        val speaker = device(2, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        val headset = device(3, AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
+        platform.setOutputDevices(listOf(ear, speaker))
+        try {
+            controller.start(preferLoudspeaker = false, nativePlus = true)
+            assertThat(controller.selectedDevice.value?.id).isEqualTo(ear.id)
+            for (video in listOf(true, false)) {
+                platform.addOutputDevice(headset, true)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertThat(controller.selectedDevice.value).isNull()
+                broadcast(AudioManager.SCO_AUDIO_STATE_CONNECTED)
+                controller.preferSpeakerForVideo(video)
+                assertThat(controller.selectedDevice.value?.id).isEqualTo(headset.id)
+                assertThat(audio.isBluetoothScoOn).isTrue()
+                platform.removeOutputDevice(headset, true)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertThat(audio.isBluetoothScoOn).isFalse()
+                assertThat(audio.isSpeakerphoneOn).isEqualTo(video)
+                assertThat(controller.selectedDevice.value?.id).isEqualTo(if (video) speaker.id else ear.id)
+            }
+        } finally {
+            controller.stop()
+        }
+    }
 
     @Test
     fun `waits for confirmation and falls back once on disconnect`() {

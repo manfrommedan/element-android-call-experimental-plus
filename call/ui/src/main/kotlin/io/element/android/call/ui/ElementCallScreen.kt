@@ -1047,6 +1047,7 @@ private fun HandRequestFailureDialog(failure: ElementCallHandRequestFailure, onD
 private fun AudioDeviceButton(state: ElementCallScreenState) {
     var isPickerVisible by remember { mutableStateOf(false) }
     val selectedType = state.selectedAudioDevice?.type ?: CallAudioDeviceType.EARPIECE
+    val awaitingRoute = state.isNativePlusEnabled && state.selectedAudioDevice == null && state.audioDevices.isNotEmpty()
     RoundCallButton(
         // The icon is whatever audio is currently coming out of, so the route is readable without
         // opening anything - which is the question people actually have mid-call.
@@ -1055,7 +1056,7 @@ private fun AudioDeviceButton(state: ElementCallScreenState) {
             val other = state.audioDevices.builtInToggleTarget(state.selectedAudioDevice)
             if (other != null) state.eventSink(ElementCallScreenEvent.SelectAudioDevice(other)) else isPickerVisible = true
         },
-        icon = selectedType.icon(state.isNativePlusEnabled),
+        icon = if (awaitingRoute) ElementCallTheme.icons.spinner else selectedType.icon(state.isNativePlusEnabled),
         stateDescription = if (state.isNativePlusEnabled) state.selectedAudioDevice?.label() else null,
         contentDescription = stringResource(R.string.element_call_audio_output_title),
         // Highlighted when audio goes anywhere but the earpiece - loudspeaker, headset, Bluetooth -
