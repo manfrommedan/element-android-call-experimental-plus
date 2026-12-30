@@ -65,8 +65,7 @@ internal class AudioPlayback(
                 // out, and the meter reads those very same bytes.
                 val bytes = frame.data
                 meter.onFrame(bytes)
-                // Stops on a released track rather than writing to one: the write and the release
-                // are mutually exclusive, so this can only be false once the track is really gone.
+                // Release and writes are mutually exclusive, including track recovery.
                 if (!player.write(bytes)) break
             }
             Timber.d("MatrixRTC: audio stream for $memberId ended")
@@ -136,7 +135,7 @@ internal class AudioPlayback(
      * The lock is held across the write, so release waits for one buffer - bounded by
      * `getMinBufferSize`, on the order of tens of milliseconds - rather than proceeding underneath it.
      */
-    private class Player(private val track: AudioTrack) {
+    private inner class Player(private var track: AudioTrack) {
         private val lock = Any()
         private var job: Job? = null
         private var isReleased = false
@@ -157,14 +156,26 @@ internal class AudioPlayback(
             if (isReleased) 0 else track.underrunCount
         }
 
-        /** Returns false once the track is gone, which tells the loop to stop. */
+        /** A device change can invalidate the platform track without ending the RTC stream. */
         fun write(bytes: ByteArray): Boolean = synchronized(lock) {
             if (isReleased) return false
-            // Caught rather than thrown: playback failing for one member should end that member's
-            // audio, not the call and not the process.
-            runCatchingExceptions { track.write(bytes, 0, bytes.size, AudioTrack.WRITE_BLOCKING) }
+            runCatchingExceptions {
+                writePcmFrame(
+                    size = bytes.size,
+                    write = { offset, count -> track.write(bytes, offset, count, AudioTrack.WRITE_BLOCKING) },
+                    recover = {
+                        val replacement = createAudioTrack()
+                        if (replacement != null) {
+                            track.release()
+                            track = replacement
+                            track.play()
+                        }
+                        replacement != null
+                    },
+                )
+            }
                 .onFailure { Timber.w(it, "MatrixRTC: audio write failed, stopping playback") }
-                .isSuccess
+                .getOrDefault(false)
         }
 
         fun release() {
@@ -179,4 +190,23 @@ internal class AudioPlayback(
             }
         }
     }
+}
+
+/** Never replay an accepted prefix or spin on an output that makes no progress. */
+internal inline fun writePcmFrame(size: Int, write: (Int, Int) -> Int, recover: () -> Boolean): Boolean {
+    var offset = 0
+    var recovered = false
+    while (offset < size) {
+        val written = write(offset, size - offset)
+        when {
+            written in 1..(size - offset) -> offset += written
+            written == AudioTrack.ERROR_DEAD_OBJECT && !recovered && recover() -> recovered = true
+            written == 0 -> return true // Drop the remainder of this frame, not the entire call.
+            else -> {
+                Timber.w("MatrixRTC: audio output stopped, write returned $written")
+                return false
+            }
+        }
+    }
+    return true
 }

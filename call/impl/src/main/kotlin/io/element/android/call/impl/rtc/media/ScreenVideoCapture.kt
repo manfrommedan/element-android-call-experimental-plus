@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowManager
@@ -103,7 +104,7 @@ internal class ScreenVideoCapture(private val context: Context) {
         publisher.reset()
         this.track = track
         val started = runCatchingExceptions {
-            screenCapturer.initialize(helper, context, capturerObserver)
+            screenCapturer.initialize(helper, context, capturerObserver(helper, track, ready))
             screenCapturer.startCapture(width, height, VideoFormat.SCREEN_FPS)
         }.onFailure {
             Timber.w(it, "MatrixRTC: could not start screen capture")
@@ -134,6 +135,7 @@ internal class ScreenVideoCapture(private val context: Context) {
      * context.
      */
     fun stop() {
+        track = null
         firstFrame.complete(false)
         capturer?.let { screenCapturer ->
             runCatchingExceptions { screenCapturer.stopCapture() }
@@ -145,10 +147,11 @@ internal class ScreenVideoCapture(private val context: Context) {
         surfaceTextureHelper = null
         eglBase?.release()
         eglBase = null
-        track = null
     }
 
-    private val capturerObserver = object : CapturerObserver {
+    private fun capturerObserver(helper: SurfaceTextureHelper, owner: FfiLocalTrack, ready: CompletableDeferred<Boolean>) = object : CapturerObserver {
+        private val pacer = ScreenFramePacer()
+
         override fun onCapturerStarted(success: Boolean) {
             if (success) {
                 Timber.i("MatrixRTC: screen capture started")
@@ -162,7 +165,28 @@ internal class ScreenVideoCapture(private val context: Context) {
         }
 
         override fun onFrameCaptured(frame: VideoFrame) {
-            if (publisher.publish(track ?: return, frame) && !firstFrame.isCompleted) firstFrame.complete(true)
+            if (track !== owner) return
+            val delay = pacer.delayMs(SystemClock.uptimeMillis())
+            if (delay == 0L) {
+                submit(frame)
+                return
+            }
+            // SurfaceTextureHelper owns just one outstanding texture. While it is retained,
+            // updates coalesce in WebRTC, and a final static frame is never discarded.
+            frame.retain()
+            val posted = helper.handler.postDelayed({
+                try {
+                    if (track === owner) submit(frame)
+                } finally {
+                    frame.release()
+                }
+            }, delay)
+            if (!posted) frame.release()
+        }
+
+        private fun submit(frame: VideoFrame) {
+            pacer.submitted(SystemClock.uptimeMillis())
+            if (publisher.publish(owner, frame) && !ready.isCompleted) ready.complete(true)
         }
     }
 

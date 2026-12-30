@@ -14,6 +14,50 @@ import java.nio.ByteOrder
 
 class CameraBackgroundProcessorTest {
     @Test
+    fun `a diagonal silhouette has no one pixel jumps after scaling or rotating`() {
+        val values = FloatArray(64 * 64) { if (it % 64 > 16f + it / 64 * 0.37f) 1f else 0f }
+        for (rotation in listOf(0, 90, 180, 270)) {
+            val mask = checkNotNull(CameraMask.fromConfidence(64, 64, confidence(*values)))
+            val frame = frame(320, 180, rotation)
+            val filtered = CameraMaskFilter().refine(mask, rotation, 1L)
+            assertThat(composite(frame, filtered, intArrayOf(0), 1, 1)).isTrue()
+            assertThat(frame.y.any { it.toInt() == 100 }).isTrue()
+            var jump = 0
+            for (i in frame.width until frame.y.size) {
+                if (i % frame.width == 0) continue
+                val value = frame.y[i].toInt()
+                jump = maxOf(jump, kotlin.math.abs(value - frame.y[i - 1]), kotlin.math.abs(value - frame.y[i - frame.width]))
+            }
+            assertThat(jump).isAtMost(42)
+        }
+    }
+
+    @Test
+    fun `neighbours cannot fill a gap classified as background`() {
+        val mask = checkNotNull(CameraMask.fromConfidence(5, 1, confidence(1f, 1f, 0f, 1f, 1f)))
+        val frame = frame(5, 1)
+        assertThat(composite(frame, CameraMaskFilter().refine(mask, 0, 1L), intArrayOf(0), 1, 1)).isTrue()
+        assertThat(frame.y[2].toInt()).isEqualTo(16)
+    }
+
+    @Test
+    fun `mask history stabilizes a stationary edge but does not trail motion or rotation`() {
+        val filter = CameraMaskFilter()
+        fun sample(value: Float, rotation: Int, time: Long): Int {
+            val mask = checkNotNull(CameraMask.fromConfidence(4, 1, confidence(0f, value, value, value)))
+            val frame = frame(4, 1, rotation)
+            composite(frame, filter.refine(mask, rotation, time), intArrayOf(0), 1, 1)
+            return frame.y[if (rotation == 0) 3 else 0].toInt() and 255
+        }
+        val first = sample(0.7f, 0, 0)
+        val stable = sample(0.72f, 0, 70_000)
+        val rotated = sample(0.72f, 180, 140_000)
+        assertThat(stable).isGreaterThan(first)
+        assertThat(stable).isLessThan(rotated)
+        assertThat(sample(0.1f, 180, 210_000)).isEqualTo(16)
+    }
+
+    @Test
     fun `a low resolution mask preserves single pixel details and background orientation`() {
         val mask = checkNotNull(CameraMask.fromConfidence(1, 1, confidence(0f)))
         for ((rotation, first) in mapOf(0 to 0, 90 to 359 * 640, 180 to 640 * 360 - 1, 270 to 639)) {
@@ -24,6 +68,17 @@ class CameraBackgroundProcessorTest {
             assertThat(composite(frame, mask, background, width, height)).isTrue()
             assertThat(frame.y[first].toInt() and 255).isEqualTo(235)
             assertThat(frame.y.count { it.toInt() != 16 }).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun `enlarged mask fades inside the silhouette at every rotation`() {
+        val mask = checkNotNull(CameraMask.fromConfidence(2, 1, confidence(0f, 1f)))
+        for (rotation in listOf(0, 90, 180, 270)) {
+            val frame = if (rotation % 180 == 0) frame(8, 1, rotation) else frame(1, 8, rotation)
+            assertThat(composite(frame, mask, intArrayOf(0), 1, 1)).isTrue()
+            val expected = byteArrayOf(16, 16, 16, 16, 34, 99, 100, 100)
+            assertThat(frame.y).isEqualTo(if (rotation == 90 || rotation == 180) expected.reversedArray() else expected)
         }
     }
 
@@ -69,6 +124,14 @@ class CameraBackgroundProcessorTest {
         for (invalid in listOf(Float.NaN, Float.POSITIVE_INFINITY, -0.01f, 1.01f)) {
             assertThat(CameraMask.fromConfidence(2, 1, confidence(0f, invalid))).isNull()
         }
+    }
+
+    @Test
+    fun `soft edges blend chroma over the actual block including an odd last column`() {
+        val mask = checkNotNull(CameraMask.fromConfidence(3, 3, confidence(1f, 1f, 1f, 1f, 0.7f, 0.7f, 0f, 1f, 0.7f)))
+        val frame = frame(3, 3)
+        assertThat(composite(frame, mask, intArrayOf(0), 1, 1)).isTrue()
+        assertThat(frame.v.map { it.toInt() and 255 }).containsExactly(86, 92, 128, 104).inOrder()
     }
 
     @Test

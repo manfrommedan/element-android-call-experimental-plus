@@ -18,10 +18,17 @@ internal object VideoFormat {
      */
     const val SCREEN_MAX_EDGE = 1280
 
-    /**
-     * Half the camera's rate. A screen is mostly still, and the frames that matter - a scroll, a
-     * slide change - are still caught at 15, while the cost of a screen frame is several times that
-     * of a camera frame.
-     */
-    const val SCREEN_FPS = 15
+    /** Ceiling during motion. A static screen does not need a periodic redraw. */
+    const val SCREEN_FPS = 30
+}
+
+/** Space conversions on the capture thread. WebRTC's screen capturer ignores its fps argument. */
+internal class ScreenFramePacer {
+    private var nextMs = 0L
+
+    fun delayMs(nowMs: Long): Long = (nextMs - nowMs).coerceAtLeast(0L)
+
+    fun submitted(nowMs: Long) {
+        nextMs = nowMs + 1_000L / VideoFormat.SCREEN_FPS
+    }
 }

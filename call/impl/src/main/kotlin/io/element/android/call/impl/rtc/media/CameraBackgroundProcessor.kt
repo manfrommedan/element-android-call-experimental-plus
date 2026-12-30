@@ -20,6 +20,7 @@ import io.element.android.call.api.rtc.MatrixRtcCameraEffect
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 import kotlin.math.max
 
 /** Owns its segmenter and bitmaps on the camera-effects worker, never on a capture or UI thread. */
@@ -28,13 +29,15 @@ internal class CameraBackgroundProcessor(
     private val assets: CameraEffectAssets,
 ) : AutoCloseable {
     private val segmenter = CameraSelfieSegmenter(context)
+    private val edges = CameraMaskFilter()
     private var cachedBackground: Background? = null
 
     fun apply(frame: PackedVideoFrame, effect: MatrixRtcCameraEffect, photo: Uri?): Boolean {
         val turns = frame.rotation == 90 || frame.rotation == 270
         val uprightWidth = if (turns) frame.height else frame.width
         val uprightHeight = if (turns) frame.width else frame.height
-        val mask = segmenter.segment(cameraPixels(frame, ANALYSIS_SIZE, ANALYSIS_SIZE)) ?: return false
+        val raw = segmenter.segment(cameraPixels(frame, ANALYSIS_SIZE, ANALYSIS_SIZE)) ?: return false
+        val mask = edges.refine(raw, frame.rotation, frame.timestampUs)
         if (effect == MatrixRtcCameraEffect.BLUR) {
             val longest = max(uprightWidth, uprightHeight)
             val width = (ANALYSIS_SIZE * uprightWidth / longest).coerceAtLeast(1)
@@ -159,7 +162,7 @@ internal fun decodeCameraBackground(context: Context, uri: Uri): Bitmap {
     return checkNotNull(resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) })
 }
 
-internal class CameraMask private constructor(val width: Int, val height: Int, val alpha: ByteArray) {
+internal class CameraMask private constructor(val width: Int, val height: Int, val confidence: ByteArray) {
     companion object {
         fun fromConfidence(width: Int, height: Int, buffer: ByteBuffer): CameraMask? {
             if (width <= 0 || height <= 0) return null
@@ -167,49 +170,147 @@ internal class CameraMask private constructor(val width: Int, val height: Int, v
             if (buffer.remaining() % Float.SIZE_BYTES != 0 || size != (buffer.remaining() / Float.SIZE_BYTES).toLong()) return null
             val confidence = buffer.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer()
             var hasBackground = false
-            val alpha = ByteArray(size.toInt()) {
+            val samples = ByteArray(size.toInt()) {
                 val value = confidence.get()
                 if (value !in 0f..1f) return null
                 if (value <= 0.5f) hasBackground = true
-                // Feather inward only: low-confidence pixels must not reveal the original room.
-                val t = ((value - 0.5f) * 2.5f).coerceIn(0f, 1f)
-                (255f * t * t * (3f - 2f * t) + 0.5f).toInt().toByte()
+                (value * 255f + 0.5f).toInt().toByte()
             }
             if (!hasBackground) return null
-            return CameraMask(width, height, alpha)
+            return CameraMask(width, height, samples)
         }
     }
 }
 
-/** All coordinates in the output stay in capture orientation; the encoder carries rotation separately. */
-private fun rotatedIndex(x: Int, y: Int, width: Int, height: Int, targetWidth: Int, targetHeight: Int, rotation: Int): Int =
-    when (rotation) {
-        90 -> (x * targetHeight / width) * targetWidth + ((height - 1 - y) * targetWidth / height)
-        180 -> ((height - 1 - y) * targetHeight / height) * targetWidth + ((width - 1 - x) * targetWidth / width)
-        270 -> ((width - 1 - x) * targetHeight / width) * targetWidth + (y * targetWidth / height)
-        else -> (y * targetHeight / height) * targetWidth + (x * targetWidth / width)
+/** Smooth confidence before scaling. Thresholding on the model grid would bake stair steps into the silhouette. */
+internal class CameraMaskFilter {
+    private var scratch = ByteArray(0)
+    private var last = ByteArray(0)
+    private var lastWidth = 0
+    private var lastRotation = 0
+    private var lastTimestampUs = 0L
+
+    fun refine(mask: CameraMask, rotation: Int, timestampUs: Long): CameraMask {
+        val width = mask.width
+        val source = mask.confidence
+        val hasHistory = last.size == source.size && width == lastWidth && rotation == lastRotation && timestampUs - lastTimestampUs in 1L..200_000L
+        if (scratch.size != source.size) {
+            scratch = ByteArray(source.size)
+            last = ByteArray(source.size)
+        }
+        for (y in 0 until mask.height) {
+            val row = y * width
+            for (x in 0 until width) {
+                scratch[row + x] = source.smooth(row + x, 1, row, row + width - 1).toByte()
+            }
+        }
+        for (y in 0 until mask.height) {
+            val row = y * width
+            val above = maxOf(0, y - 2) * width
+            val below = minOf(mask.height - 1, y + 2) * width
+            for (x in 0 until width) {
+                val i = row + x
+                val spatial = scratch.smooth(i, width, above + x, below + x)
+                val previous = last[i].toInt() and 255
+                val stable = if (hasHistory && abs(previous - spatial) < 32) (previous + spatial * 2 + 1) / 3 else spatial
+                // Neighbours and history cannot turn a background prediction into foreground.
+                val result = if ((source[i].toInt() and 255) <= 128) minOf(stable, 128) else stable
+                source[i] = result.toByte()
+                last[i] = source[i]
+            }
+        }
+        lastWidth = width
+        lastRotation = rotation
+        lastTimestampUs = timestampUs
+        return mask
     }
+
+    // Separable binomial kernel [1, 4, 6, 4, 1] with replicated edges.
+    private fun ByteArray.smooth(i: Int, step: Int, first: Int, last: Int): Int {
+        val outer = (this[maxOf(first, i - 2 * step)].toInt() and 255) + (this[minOf(last, i + 2 * step)].toInt() and 255)
+        val inner = (this[maxOf(first, i - step)].toInt() and 255) + (this[minOf(last, i + step)].toInt() and 255)
+        return (outer + 4 * inner + 6 * (this[i].toInt() and 255) + 8) shr 4
+    }
+}
+
+/** Pixel-centred interpolation towards the adjacent mask cell, in eight-bit fixed point. */
+private class MaskAxis(size: Int, cells: Int, stride: Int, reversed: Boolean) {
+    val base = IntArray(size)
+    val delta = IntArray(size)
+    val weight = IntArray(size)
+
+    init {
+        for (i in 0 until size) {
+            val position = if (reversed) size - 1 - i else i
+            val cell = position * cells / size
+            base[i] = cell * stride
+            if (size <= cells) continue
+            val offset = ((position * cells % size) * 2 + cells - size) * 128 / size
+            val neighbor = if (offset < 0) cell - 1 else cell + 1
+            if (neighbor in 0 until cells) {
+                delta[i] = (neighbor - cell) * stride
+                weight[i] = abs(offset)
+            }
+        }
+    }
+}
+
+// Apply smoothstep only after bilinear reconstruction at the output pixel centre.
+private val opacity = IntArray(256) { value ->
+    val t = ((value - 128) / 102f).coerceIn(0f, 1f)
+    (255f * t * t * (3f - 2f * t) + 0.5f).toInt()
+}
+
+private fun ByteArray.interpolate(index: Int, dx: Int, dy: Int, wx: Int, wy: Int): Int {
+    val center = this[index].toInt() and 255
+    val right = this[index + dx].toInt() and 255
+    val below = this[index + dy].toInt() and 255
+    val diagonal = this[index + dx + dy].toInt() and 255
+    val top = center * 256 + (right - center) * wx
+    val bottom = below * 256 + (diagonal - below) * wx
+    return opacity[(top * 256 + (bottom - top) * wy + 32768) shr 16]
+}
+
+/** Sample at pixel centres in both directions so the model and the full-size image stay aligned. */
+private fun rotatedIndex(x: Int, y: Int, width: Int, height: Int, targetWidth: Int, targetHeight: Int, rotation: Int): Int {
+    val col = if (rotation == 180 || rotation == 270) width - 1 - x else x
+    val row = if (rotation == 90 || rotation == 180) height - 1 - y else y
+    return if (rotation == 90 || rotation == 270) {
+        ((col * targetHeight + targetHeight / 2) / width) * targetWidth + (row * targetWidth + targetWidth / 2) / height
+    } else {
+        ((row * targetHeight + targetHeight / 2) / height) * targetWidth + (col * targetWidth + targetWidth / 2) / width
+    }
+}
 
 internal fun composite(frame: PackedVideoFrame, mask: CameraMask, background: IntArray, backgroundWidth: Int, backgroundHeight: Int): Boolean {
     val width = frame.width
     val height = frame.height
     // Each rotation maps x and y independently. Split the lookup so scaling divisions
     // are paid once per row and column rather than for every Y, U and V sample.
-    val maskX = IntArray(width) { rotatedIndex(it, 0, width, height, mask.width, mask.height, frame.rotation) }
+    val sideways = frame.rotation == 90 || frame.rotation == 270
+    val maskX = MaskAxis(width, if (sideways) mask.height else mask.width, if (sideways) mask.width else 1, frame.rotation == 180 || frame.rotation == 270)
+    val maskY = MaskAxis(height, if (sideways) mask.width else mask.height, if (sideways) 1 else mask.width, frame.rotation == 90 || frame.rotation == 180)
     val bgX = IntArray(width) { rotatedIndex(it, 0, width, height, backgroundWidth, backgroundHeight, frame.rotation) }
     val chromaWidth = I420Buffers.chromaWidth(width)
     val coverage = IntArray(chromaWidth)
 
     var replacedBackground = false
     for (y in 0 until height) {
-        val maskRow = rotatedIndex(0, y, width, height, mask.width, mask.height, frame.rotation) - maskX[0]
+        val maskRow = maskY.base[y]
         val bgRow = rotatedIndex(0, y, width, height, backgroundWidth, backgroundHeight, frame.rotation) - bgX[0]
-        if (y % 2 == 0) coverage.fill(255)
+        if (y % 2 == 0) coverage.fill(0)
         for (x in 0 until width) {
-            val alpha = mask.alpha[maskRow + maskX[x]].toInt() and 255
+            val alpha = mask.confidence.interpolate(maskRow + maskX.base[x], maskX.delta[x], maskY.delta[y], maskX.weight[x], maskY.weight[y])
             if (alpha == 255) continue
             if (alpha == 0) replacedBackground = true
-            coverage[x / 2] = minOf(coverage[x / 2], alpha)
+            // Chroma covers up to four luma samples. Integrate their opacity instead of
+            // expanding the background colour by a whole block at every soft edge.
+            val block = x / 2
+            if (alpha == 0) {
+                coverage[block] = -1
+            } else if (coverage[block] >= 0) {
+                coverage[block] += 255 - alpha
+            }
             val rgb = background[bgRow + bgX[x]]
             val r = rgb shr 16 and 255
             val g = rgb shr 8 and 255
@@ -220,8 +321,10 @@ internal fun composite(frame: PackedVideoFrame, mask: CameraMask, background: In
         if (y % 2 == 0 && y + 1 < height) continue
         val chromaRow = rotatedIndex(0, y and -2, width, height, backgroundWidth, backgroundHeight, frame.rotation) - bgX[0]
         for (x in coverage.indices) {
-            val alpha = coverage[x]
-            if (alpha == 255) continue
+            val missing = coverage[x]
+            if (missing == 0) continue
+            val samples = minOf(2, width - x * 2) * (1 + y % 2)
+            val alpha = if (missing < 0) 0 else 255 - (missing + samples / 2) / samples
             val rgb = background[chromaRow + bgX[x * 2]]
             val r = rgb shr 16 and 255
             val g = rgb shr 8 and 255

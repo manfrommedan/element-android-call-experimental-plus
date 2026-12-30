@@ -174,6 +174,14 @@ class DefaultCallAudioDeviceController(
         _devices.value.firstOrNull()?.let(::select)
     }
 
+    override fun preferSpeakerForVideo(enabled: Boolean) {
+        if (!nativePlus || !hasRegisteredCallbacks) return
+        preferLoudspeaker = enabled
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) reconcilePlatformRoute() else refreshDevices()
+        if (legacySco?.device != null) return
+        super.preferSpeakerForVideo(enabled)
+    }
+
     override fun select(device: CallAudioDevice) {
         if (!hasRegisteredCallbacks) return
         if (nativePlus && _devices.value.none { it.id == device.id && it.type == device.type }) return
@@ -195,6 +203,11 @@ class DefaultCallAudioDeviceController(
             if (!accepted) {
                 Timber.w("CallAudio: the platform refused to route to ${device.type}")
                 if (nativePlus) reconcilePlatformRoute()
+                if (nativePlus && preferLoudspeaker && device.type == CallAudioDeviceType.BLUETOOTH &&
+                    _selectedDevice.value?.type == CallAudioDeviceType.EARPIECE
+                ) {
+                    _devices.value.firstOrNull { it.type == CallAudioDeviceType.SPEAKER }?.let(::select)
+                }
                 return
             }
             if (nativePlus) {

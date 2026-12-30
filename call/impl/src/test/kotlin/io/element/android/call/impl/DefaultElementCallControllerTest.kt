@@ -1168,6 +1168,85 @@ class DefaultElementCallControllerTest {
      * it: the first thing everyone did on a video call was hunt for the speaker button.
      */
     @Test
+    fun `Native Plus repairs the video route when microphone startup resets it to earpiece`() = runTest {
+        val joined = FakeMatrixRtcCall(A_ROOM_ID, "m.call#room")
+        val devices = FakeCallAudioDeviceController()
+        joined.onConnectMedia = { devices.selectedDevice.value = anEarpiece() }
+        val controller = createController(
+            rtcClient = FakeMatrixRtcClient(joinResult = { Result.success(joined) }),
+            audioDeviceController = devices,
+            isAudioCall = false,
+            nativePlus = true,
+            roomIsDm = true,
+        )
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        assertThat(devices.selectedDevice.value).isEqualTo(aSpeaker())
+        assertThat(devices.startCount).isEqualTo(1)
+    }
+
+    @Test
+    fun `Native Plus restores a connected headset before considering the speaker`() = runTest {
+        val joined = FakeMatrixRtcCall(A_ROOM_ID, "m.call#room")
+        val devices = FakeCallAudioDeviceController(listOf(aBluetoothHeadset(), anEarpiece(), aSpeaker()))
+        joined.onConnectMedia = { devices.selectedDevice.value = anEarpiece() }
+        val controller = createController(
+            rtcClient = FakeMatrixRtcClient(joinResult = { Result.success(joined) }),
+            audioDeviceController = devices,
+            isAudioCall = false,
+            nativePlus = true,
+            roomIsDm = true,
+        )
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        assertThat(devices.selectedDevice.value).isEqualTo(aBluetoothHeadset())
+        assertThat(devices.selections).doesNotContain(aSpeaker())
+    }
+
+    @Test
+    fun `changing output never changes the published microphone mute state`() = runTest {
+        val joined = FakeMatrixRtcCall(A_ROOM_ID, "m.call#room")
+        val controller = createController(
+            rtcClient = FakeMatrixRtcClient(joinResult = { Result.success(joined) }),
+            audioDeviceController = FakeCallAudioDeviceController(listOf(aBluetoothHeadset(), anEarpiece(), aSpeaker())),
+            nativePlus = true,
+            roomIsDm = true,
+        )
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val media = checkNotNull(joined.lastMediaSession)
+        for (muted in listOf(false, true)) {
+            controller.setMicrophoneMuted(muted)
+            runCurrent()
+            for (output in listOf(aSpeaker(), anEarpiece(), aBluetoothHeadset())) {
+                controller.selectAudioDevice(output)
+                runCurrent()
+                assertThat(controller.state.value?.selectedAudioDevice).isEqualTo(output)
+                assertThat(media.isMicrophoneMuted.value).isEqualTo(muted)
+            }
+        }
+    }
+
+    @Test
+    fun `Native Plus upgrades voice to speaker unless the user explicitly chose the route`() = runTest {
+        for (manual in listOf(false, true)) {
+            val devices = FakeCallAudioDeviceController()
+            val controller = createController(audioDeviceController = devices, roomIsDm = true, nativePlus = true)
+            controller.setMicrophonePermissionGranted(true)
+            runCurrent()
+            if (manual) controller.selectAudioDevice(anEarpiece())
+            controller.enableCameraWithPermission()
+            runCurrent()
+            assertThat(devices.selectedDevice.value).isEqualTo(if (manual) anEarpiece() else aSpeaker())
+            controller.returnToVoice()
+            runCurrent()
+            assertThat(devices.selectedDevice.value).isEqualTo(anEarpiece())
+            controller.hangUp()
+            runCurrent()
+        }
+    }
+
+    @Test
     fun `a video call starts on the loudspeaker`() = runTest {
         val rtcClient = FakeMatrixRtcClient()
         val audioDevices = FakeCallAudioDeviceController(initialDevices = listOf(anEarpiece(), aSpeaker()))

@@ -26,7 +26,6 @@ import io.element.android.call.api.analytics.ElementCallAnalytics
 import io.element.android.call.api.audio.AudioFocus
 import io.element.android.call.api.audio.CallAudioDevice
 import io.element.android.call.api.audio.CallAudioDeviceController
-import io.element.android.call.api.audio.CallAudioDeviceType
 import io.element.android.call.api.rtc.MatrixRtcCall
 import io.element.android.call.api.rtc.MatrixRtcCallEnd
 import io.element.android.call.api.rtc.MatrixRtcCallEvent
@@ -342,6 +341,8 @@ internal class DefaultElementCallController(
     private val sharedVideoFlows = ConcurrentHashMap<VideoStreamKey, Flow<MatrixRtcVideoFrame>>()
 
     private var audioDevicesJob: Job? = null
+    @Volatile
+    private var manualRouteAttempt: String? = null
 
     /** Hosts the sharing above. Tied to the media connection, since that is what the flows read. */
     private var videoSharingScope: CoroutineScope? = null
@@ -932,8 +933,9 @@ internal class DefaultElementCallController(
                     val current = _state.value ?: return@launch
                     if (call !== session || current.attemptId != attemptId || session.isCameraEnabled.value != enabled) return@launch
                     if (enabled || returnToVoice) updateState { it.copy(prefersVoiceLayout = returnToVoice) }
-                    if (returnToVoice && current.selectedAudioDevice?.type == CallAudioDeviceType.SPEAKER) {
-                        current.audioDevices.firstOrNull { it.type == CallAudioDeviceType.EARPIECE }?.let(::selectAudioDevice)
+                    if (returnToVoice) {
+                        manualRouteAttempt = null
+                        audioDeviceController.preferSpeakerForVideo(false)
                     }
                 }
             } else if (_state.value?.attemptId == attemptId) {
@@ -954,6 +956,7 @@ internal class DefaultElementCallController(
     }
 
     override fun selectAudioDevice(device: CallAudioDevice) {
+        manualRouteAttempt = _state.value?.attemptId
         audioDeviceController.select(device)
     }
 
@@ -1173,7 +1176,8 @@ internal class DefaultElementCallController(
         )
         // A video call is looked at, not held to an ear, so it starts on the loudspeaker; a headset still wins over both
         // built-in outputs when one is connected. Video as settled, never the camera's state (045 R54).
-        startAudioDevices(preferLoudspeaker = intent == MatrixRtcCallIntent.VIDEO, nativePlus = callData.isNativePlusEnabled)
+        val videoRoute = intent == MatrixRtcCallIntent.VIDEO || (callData.isNativePlusEnabled && callData.intent == MatrixRtcCallIntent.VIDEO)
+        startAudioDevices(preferLoudspeaker = videoRoute, nativePlus = callData.isNativePlusEnabled)
 
         coroutineScope {
             val joinObservers = startJoinObservers(joined, attempt)
@@ -1378,6 +1382,21 @@ internal class DefaultElementCallController(
         observe { call.receiveStats.collect { value -> updateState { it.copy(receiveStats = value.toImmutableMap()) } } }
         observe { call.isMicrophoneMuted.collect { value -> updateState { it.copy(isMicrophoneMuted = value) } } }
         observe { call.isAudioTestToneEnabled.collect { value -> updateState { it.copy(isAudioTestToneEnabled = value) } } }
+        val initial = _state.value
+        if (initial?.callData?.isNativePlusEnabled == true) {
+            // Android can replace the initial route when WebRTC opens the microphone. Recheck once
+            // after media attaches and on an upgrade, never on every platform route callback.
+            observe {
+                _state.map { current ->
+                    current?.attemptId == initial.attemptId && current != null && !current.prefersVoiceLayout &&
+                        (current.callData.intent == MatrixRtcCallIntent.VIDEO || current.settledIntent == MatrixRtcCallIntent.VIDEO || current.isCameraEnabled)
+                }.distinctUntilChanged().collect { video ->
+                    if (video && manualRouteAttempt != initial.attemptId && this@DefaultElementCallController.call === call) {
+                        audioDeviceController.preferSpeakerForVideo(true)
+                    }
+                }
+            }
+        }
         observe { call.isCameraEnabled.collect { value -> updateState { it.copy(isCameraEnabled = value) } } }
         // Observed rather than set when we ask, because the user can end a share from the system's
         // cast notification without the app being involved at all - so this flag has a source of

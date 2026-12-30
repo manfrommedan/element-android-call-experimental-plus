@@ -22,6 +22,17 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ScreenShareLifecycleTest {
     @Test
+    fun `screen pacing limits bursts without delaying an idle display or catching up after stalls`() {
+        val pacer = ScreenFramePacer()
+        assertThat(pacer.delayMs(0)).isEqualTo(0)
+        pacer.submitted(0)
+        assertThat(pacer.delayMs(8)).isEqualTo(25)
+        assertThat(pacer.delayMs(400)).isEqualTo(0)
+        pacer.submitted(400)
+        assertThat(pacer.delayMs(401)).isEqualTo(32)
+    }
+
+    @Test
     fun `a projection change only recovers stalled capture`() = runTest {
         var frames = 42L
         val stalls = mutableListOf<Long>()

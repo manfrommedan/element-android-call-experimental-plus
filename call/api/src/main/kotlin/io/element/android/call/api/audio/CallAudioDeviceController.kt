@@ -44,6 +44,20 @@ interface CallAudioDeviceController {
     /** Hosts with their own router keep their existing routing policy. */
     fun start(preferLoudspeaker: Boolean, nativePlus: Boolean) = start(preferLoudspeaker)
 
+    /** Update the built-in fallback without reopening a headset or restarting the call. */
+    fun preferSpeakerForVideo(enabled: Boolean) {
+        val current = selectedDevice.value?.type
+        if (current != null && current != CallAudioDeviceType.SPEAKER && current != CallAudioDeviceType.EARPIECE) return
+        if (enabled) {
+            devices.value.firstOrNull { it.type != CallAudioDeviceType.SPEAKER && it.type != CallAudioDeviceType.EARPIECE }?.let {
+                select(it)
+                return
+            }
+        }
+        val target = if (enabled) CallAudioDeviceType.SPEAKER else CallAudioDeviceType.EARPIECE
+        if (current != target) devices.value.firstOrNull { it.type == target }?.let(::select)
+    }
+
     /** Send call audio to [device]. No effect if it is no longer connected. */
     fun select(device: CallAudioDevice)
 
