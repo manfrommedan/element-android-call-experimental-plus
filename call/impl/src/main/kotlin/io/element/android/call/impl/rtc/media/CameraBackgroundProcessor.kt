@@ -34,16 +34,17 @@ internal class CameraBackgroundProcessor(
         val turns = frame.rotation == 90 || frame.rotation == 270
         val uprightWidth = if (turns) frame.height else frame.width
         val uprightHeight = if (turns) frame.width else frame.height
-        val longest = max(uprightWidth, uprightHeight)
-        val width = (ANALYSIS_SIZE * uprightWidth / longest).coerceAtLeast(1)
-        val height = (ANALYSIS_SIZE * uprightHeight / longest).coerceAtLeast(1)
         val mask = segmenter.segment(cameraPixels(frame, ANALYSIS_SIZE, ANALYSIS_SIZE)) ?: return false
-        val background = if (effect == MatrixRtcCameraEffect.BLUR) {
-            blurredBackground(cameraPixels(frame, width, height), width, height)
-        } else {
-            backgroundImage(effect, photo, width, height)
+        if (effect == MatrixRtcCameraEffect.BLUR) {
+            val longest = max(uprightWidth, uprightHeight)
+            val width = (ANALYSIS_SIZE * uprightWidth / longest).coerceAtLeast(1)
+            val height = (ANALYSIS_SIZE * uprightHeight / longest).coerceAtLeast(1)
+            val blurred = blurredBackground(cameraPixels(frame, width, height), width, height)
+            return composite(frame, mask, blurred, width, height)
         }
-        return composite(frame, mask, background, width, height)
+        // Scale the photo once per selection and orientation, independently of the segmentation grid.
+        val background = backgroundImage(effect, photo, uprightWidth, uprightHeight)
+        return composite(frame, mask, background, uprightWidth, uprightHeight)
     }
 
     private fun cameraPixels(frame: PackedVideoFrame, width: Int, height: Int): IntArray {
@@ -99,6 +100,7 @@ internal class CameraBackgroundProcessor(
 
     private fun backgroundImage(effect: MatrixRtcCameraEffect, photo: Uri?, width: Int, height: Int): IntArray {
         cachedBackground?.let { if (it.effect == effect && it.photo == photo && it.width == width && it.height == height) return it.pixels }
+        cachedBackground = null
         val source = if (effect == MatrixRtcCameraEffect.PHOTO) {
             decodeCameraBackground(context, checkNotNull(photo))
         } else {

@@ -56,6 +56,19 @@ internal data class CameraEffectAssets(
 internal class CameraSwitchGate(private val nowMs: () -> Long = SystemClock::elapsedRealtime) {
     private var pending: Any? = null
     private var deadlineMs = 0L
+    private var frontFacing = true
+
+    fun start(isFrontCamera: Boolean) {
+        reset()
+        frontFacing = isFrontCamera
+    }
+
+    fun effectiveEffect(selected: MatrixRtcCameraEffect): MatrixRtcCameraEffect =
+        if (frontFacing) selected else MatrixRtcCameraEffect.NONE
+
+    // A timeout permits a retry, but cannot confirm which lens is producing frames.
+    fun blocksFrames(selected: MatrixRtcCameraEffect): Boolean =
+        isPending() || (pending != null && selected != MatrixRtcCameraEffect.NONE)
 
     fun begin(): Any? {
         if (isPending()) return null
@@ -66,8 +79,9 @@ internal class CameraSwitchGate(private val nowMs: () -> Long = SystemClock::ela
     // A late success still describes the physical camera until another request supersedes it.
     fun isPending(): Boolean = pending != null && nowMs() < deadlineMs
 
-    fun finish(token: Any): Boolean {
+    fun finish(token: Any, isFrontCamera: Boolean? = null): Boolean {
         if (pending !== token) return false
+        if (isFrontCamera != null) frontFacing = isFrontCamera
         pending = null
         return true
     }
@@ -99,6 +113,8 @@ internal class CameraEffectPipeline(
     private var processingFailed = false
     private var lastTimestampUs: Long? = null
     private var photo: Uri? = null
+    private var selectedEffect = MatrixRtcCameraEffect.NONE
+    private var selectedPhotoId: String? = null
     private val gallery by lazy { CameraBackgroundGallery(File(context.noBackupFilesDir, "element-call-backgrounds")) }
 
     override fun previewAssetPath(effect: MatrixRtcCameraEffect): String? = assets.backgrounds[effect]
@@ -153,20 +169,25 @@ internal class CameraEffectPipeline(
 
     private fun updateSelection(effect: MatrixRtcCameraEffect, uri: Uri? = null, savedPhotoId: String? = null) {
         photo = uri
+        selectedEffect = effect
+        selectedPhotoId = savedPhotoId
+        applySelection()
+    }
+
+    private fun applySelection() {
+        val effect = cameraSwitch.effectiveEffect(selectedEffect)
         generation++
         lastTimestampUs = null
         processingFailed = false
         val status = if (effect == MatrixRtcCameraEffect.NONE) MatrixRtcCameraEffectStatus.OFF else MatrixRtcCameraEffectStatus.APPLYING
-        mutableState.value = MatrixRtcCameraEffectState(effect, status, savedPhotoId)
+        mutableState.value = MatrixRtcCameraEffectState(effect, status, selectedPhotoId.takeIf { effect == MatrixRtcCameraEffect.PHOTO })
         if (effect == MatrixRtcCameraEffect.NONE) releaseWorker()
     }
 
-    fun start() = synchronized(lock) {
+    fun start(isFrontCamera: Boolean) = synchronized(lock) {
         running = true
-        val selection = mutableState.value
-        if (selection.status == MatrixRtcCameraEffectStatus.UNAVAILABLE) {
-            updateSelection(selection.effect, photo, selection.savedPhotoId)
-        }
+        cameraSwitch.start(isFrontCamera)
+        applySelection()
     }
 
     fun stop() = synchronized(lock) {
@@ -187,8 +208,10 @@ internal class CameraEffectPipeline(
         cameraSwitch.begin()?.also { invalidateFrames() }
     }
 
-    fun endCameraSwitch(token: Any) = synchronized(lock) {
-        cameraSwitch.finish(token)
+    fun endCameraSwitch(token: Any, isFrontCamera: Boolean? = null) = synchronized(lock) {
+        if (!cameraSwitch.finish(token, isFrontCamera)) return@synchronized false
+        if (isFrontCamera != null) applySelection()
+        true
     }
 
     private fun invalidateFrames() {
@@ -202,7 +225,7 @@ internal class CameraEffectPipeline(
     fun publish(frame: VideoFrame) {
         val timestampUs = frame.timestampNs / 1_000L
         val frameGeneration = synchronized(lock) {
-            if (!running || cameraSwitch.isPending() || processingFailed) return
+            if (!running || cameraSwitch.blocksFrames(selectedEffect) || processingFailed) return
             if (mutableState.value.effect != MatrixRtcCameraEffect.NONE) {
                 if (worker?.busy == true || worker?.closing == true) return
                 if (lastTimestampUs?.let { timestampUs - it in 0L until 66_000L } == true) return

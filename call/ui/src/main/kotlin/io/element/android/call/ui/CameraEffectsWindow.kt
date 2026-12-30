@@ -88,6 +88,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 
 internal val LocalOpenCameraEffects = compositionLocalOf<(() -> Unit)?> { null }
+internal val LocalMirrorSelfView = compositionLocalOf { true }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,6 +102,8 @@ internal fun CameraEffectsWindow(
         content()
         return
     }
+    val state by effects.state.collectAsState()
+    val mirrorSelfView = state.effect == MatrixRtcCameraEffect.NONE || state.effect == MatrixRtcCameraEffect.BLUR
     val preview by remember(controller) {
         controller.state.map { call ->
             val connection = call?.connection
@@ -116,7 +119,7 @@ internal fun CameraEffectsWindow(
     var gallery by remember(effects) { mutableStateOf(emptyList<MatrixRtcCameraBackground>()) }
     var isBusy by remember(effects) { mutableStateOf(false) }
     var error by remember(effects) { mutableStateOf<Int?>(null) }
-    val canOpen = preview != null && !isFloating
+    val canOpen = preview == true && !isFloating
     LaunchedEffect(canOpen) {
         if (!canOpen) showPicker = false
     }
@@ -169,11 +172,9 @@ internal fun CameraEffectsWindow(
     }
     Box(Modifier.fillMaxSize()) {
         val openPicker: (() -> Unit)? = if (canOpen) ({ showPicker = true }) else null
-        CompositionLocalProvider(LocalOpenCameraEffects provides openPicker, content = content)
-        val isFrontCamera = preview
-        if (isFrontCamera != null && !isFloating) {
+        CompositionLocalProvider(LocalOpenCameraEffects provides openPicker, LocalMirrorSelfView provides mirrorSelfView, content = content)
+        if (canOpen) {
             if (showPicker) {
-                val state by effects.state.collectAsState()
                 val previewHeight = if (LocalConfiguration.current.screenHeightDp >= 540) 150.dp else 88.dp
                 ModalBottomSheet(
                     onDismissRequest = { showPicker = false },
@@ -208,7 +209,7 @@ internal fun CameraEffectsWindow(
                                 MatrixRtcCameraEffectStatus.UNAVAILABLE -> Text(stringResource(R.string.element_call_camera_effect_unavailable_android))
                                 MatrixRtcCameraEffectStatus.OFF, MatrixRtcCameraEffectStatus.ACTIVE -> CallVideoRenderer(
                                     frames = controller.ownCameraFrames,
-                                    isMirrored = isFrontCamera,
+                                    isMirrored = mirrorSelfView,
                                     modifier = Modifier.fillMaxSize(),
                                     fit = 1f,
                                 )

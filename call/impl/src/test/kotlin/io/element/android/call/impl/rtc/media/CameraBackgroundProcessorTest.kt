@@ -14,6 +14,20 @@ import java.nio.ByteOrder
 
 class CameraBackgroundProcessorTest {
     @Test
+    fun `a low resolution mask preserves single pixel details and background orientation`() {
+        val mask = checkNotNull(CameraMask.fromConfidence(1, 1, confidence(0f)))
+        for ((rotation, first) in mapOf(0 to 0, 90 to 359 * 640, 180 to 640 * 360 - 1, 270 to 639)) {
+            val frame = frame(640, 360, rotation)
+            val (width, height) = if (rotation % 180 == 0) 640 to 360 else 360 to 640
+            val background = IntArray(width * height)
+            background[0] = 0xffffff
+            assertThat(composite(frame, mask, background, width, height)).isTrue()
+            assertThat(frame.y[first].toInt() and 255).isEqualTo(235)
+            assertThat(frame.y.count { it.toInt() != 16 }).isEqualTo(1)
+        }
+    }
+
+    @Test
     fun `uncertain edges blend while low confidence pixels are fully replaced`() {
         val frame = frame(4, 1)
         val mask = checkNotNull(CameraMask.fromConfidence(4, 1, confidence(0.1f, 0.5f, 0.7f, 1f)))

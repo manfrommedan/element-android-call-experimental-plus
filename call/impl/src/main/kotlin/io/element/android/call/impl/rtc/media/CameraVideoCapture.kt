@@ -137,7 +137,7 @@ internal class CameraVideoCapture(
         surfaceTextureHelper = helper
         capturer = cameraCapturer
         publisher.reset()
-        effectPipeline?.start()
+        effectPipeline?.start(isFrontFacing)
 
         val candidate = camera.format.candidate
         cameraCapturer.initialize(helper, context, capturerObserver)
@@ -179,8 +179,8 @@ internal class CameraVideoCapture(
         val switchToken = if (pipeline != null) pipeline.beginCameraSwitch() ?: return else null
         val handler = object : CameraVideoCapturer.CameraSwitchHandler {
             override fun onCameraSwitchDone(isFrontCamera: Boolean) {
-                if (switchToken != null && pipeline?.endCameraSwitch(switchToken) != true) return
                 if (capturer !== cameraCapturer) return
+                if (switchToken != null && pipeline?.endCameraSwitch(switchToken, isFrontCamera) != true) return
                 frontFacing.set(isFrontCamera)
                 camera = next
                 val candidate = next.format.candidate

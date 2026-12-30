@@ -8,9 +8,50 @@
 package io.element.android.call.impl.rtc.media
 
 import com.google.common.truth.Truth.assertThat
+import io.element.android.call.api.rtc.MatrixRtcCameraEffect
 import org.junit.Test
 
 class CameraSwitchGateTest {
+    @Test
+    fun `rear camera bypasses every effect and front camera resumes the selection`() {
+        val gate = CameraSwitchGate { 0L }
+        gate.start(isFrontCamera = false)
+        for (effect in MatrixRtcCameraEffect.entries) {
+            assertThat(gate.effectiveEffect(effect)).isEqualTo(MatrixRtcCameraEffect.NONE)
+            assertThat(gate.finish(requireNotNull(gate.begin()), isFrontCamera = true)).isTrue()
+            assertThat(gate.effectiveEffect(effect)).isEqualTo(effect)
+            assertThat(gate.finish(requireNotNull(gate.begin()), isFrontCamera = false)).isTrue()
+        }
+    }
+
+    @Test
+    fun `an unconfirmed lens cannot expose an unmasked front frame after timeout`() {
+        var now = 0L
+        val gate = CameraSwitchGate { now }
+        gate.start(isFrontCamera = false)
+        val first = requireNotNull(gate.begin())
+        now = 5_001L
+        assertThat(gate.blocksFrames(MatrixRtcCameraEffect.PHOTO)).isTrue()
+        assertThat(gate.blocksFrames(MatrixRtcCameraEffect.NONE)).isFalse()
+        val retry = requireNotNull(gate.begin())
+        assertThat(gate.finish(first, isFrontCamera = false)).isFalse()
+        assertThat(gate.finish(retry, isFrontCamera = true)).isTrue()
+        assertThat(gate.blocksFrames(MatrixRtcCameraEffect.PHOTO)).isFalse()
+        assertThat(gate.effectiveEffect(MatrixRtcCameraEffect.PHOTO)).isEqualTo(MatrixRtcCameraEffect.PHOTO)
+    }
+
+    @Test
+    fun `failed switch preserves the lens and reopening reads the new camera`() {
+        val gate = CameraSwitchGate { 0L }
+        gate.start(isFrontCamera = true)
+        gate.finish(requireNotNull(gate.begin()))
+        assertThat(gate.effectiveEffect(MatrixRtcCameraEffect.BLUR)).isEqualTo(MatrixRtcCameraEffect.BLUR)
+        val stale = requireNotNull(gate.begin())
+        gate.start(isFrontCamera = false)
+        assertThat(gate.finish(stale, isFrontCamera = true)).isFalse()
+        assertThat(gate.effectiveEffect(MatrixRtcCameraEffect.BLUR)).isEqualTo(MatrixRtcCameraEffect.NONE)
+    }
+
     @Test
     fun `missing callback unblocks frames and a late callback cannot complete a retry`() {
         var now = 0L

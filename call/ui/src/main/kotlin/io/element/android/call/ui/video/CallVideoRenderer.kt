@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
 import io.element.android.call.api.rtc.MatrixRtcVideoFrame
+import io.element.android.call.ui.LocalMirrorSelfView
 import io.element.android.call.ui.TileFrameCounter
 import io.element.android.call.ui.theme.ElementCallTheme
 import kotlinx.coroutines.Dispatchers
@@ -114,6 +115,7 @@ fun CallVideoRenderer(
         }
     }
 
+    val mirror = isMirrored && LocalMirrorSelfView.current
     AndroidView(
         modifier = modifier.fitVideo(fit, videoSize),
         factory = { context ->
@@ -126,7 +128,7 @@ fun CallVideoRenderer(
                 isAttached = true
             }
         },
-        update = { it.setMirror(isMirrored) },
+        update = { it.setMirror(mirror) },
         // The renderer holds a GL thread and a surface, and releasing it is the only way to give
         // them back. Called exactly once, when the view leaves the composition.
         onRelease = { handle.release() },
