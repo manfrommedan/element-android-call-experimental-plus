@@ -1051,12 +1051,11 @@ private fun AudioDeviceButton(state: ElementCallScreenState) {
     RoundCallButton(
         // The icon is whatever audio is currently coming out of, so the route is readable without
         // opening anything - which is the question people actually have mid-call.
-        // Between the earpiece and the speaker alone, a toggle; anything else plugged in, the picker.
         onClick = {
-            val other = state.audioDevices.builtInToggleTarget(state.selectedAudioDevice)
+            val other = if (state.isNativePlusEnabled) null else state.audioDevices.builtInToggleTarget(state.selectedAudioDevice)
             if (other != null) state.eventSink(ElementCallScreenEvent.SelectAudioDevice(other)) else isPickerVisible = true
         },
-        icon = if (awaitingRoute) ElementCallTheme.icons.spinner else selectedType.icon(state.isNativePlusEnabled),
+        icon = if (awaitingRoute) ElementCallTheme.icons.preferences else selectedType.icon(state.isNativePlusEnabled),
         stateDescription = if (state.isNativePlusEnabled) state.selectedAudioDevice?.label() else null,
         contentDescription = stringResource(R.string.element_call_audio_output_title),
         // Highlighted when audio goes anywhere but the earpiece - loudspeaker, headset, Bluetooth -

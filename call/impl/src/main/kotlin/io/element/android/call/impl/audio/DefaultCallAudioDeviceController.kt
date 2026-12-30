@@ -208,6 +208,7 @@ class DefaultCallAudioDeviceController(
 
     override fun select(device: CallAudioDevice) {
         if (!hasRegisteredCallbacks) return
+        if (pendingRoute?.id == device.id && pendingRoute?.type == device.type) return
         if (nativePlus && _devices.value.none { it.id == device.id && it.type == device.type }) return
         Timber.i("CallAudio: routing to ${device.type}")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -236,7 +237,7 @@ class DefaultCallAudioDeviceController(
                 // A successful request is not confirmation that Bluetooth audio has moved yet.
                 pendingRoute = device
                 routeHandler.postDelayed(routeTimeout, 5_000L)
-                reconcilePlatformRoute()
+                publishPlatformRoute()
                 return
             }
         } else if (nativePlus) {

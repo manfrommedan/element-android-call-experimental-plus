@@ -462,6 +462,27 @@ class ElementCallScreenTest : RobolectricTest() {
     }
 
     @Test
+    fun `Native Plus opens the picker without switching between built-in outputs`() = runAndroidComposeUiTest<ComponentActivity> {
+        val events = EventsRecorder<ElementCallScreenEvent>()
+        setContent {
+            ElementCallScreen(
+                state = anElementCallScreenState(
+                    audioDevices = listOf(AN_EARPIECE, A_SPEAKER),
+                    selectedAudioDevice = AN_EARPIECE,
+                    eventSink = events,
+                ).copy(isNativePlusEnabled = true),
+            )
+        }
+        waitForIdle()
+        events.clear()
+        clickOnContentDescription(R.string.element_call_audio_output_title)
+        assertNodeWithTextIsDisplayed(R.string.element_call_audio_output_title)
+        events.assertEmpty()
+        clickOn(R.string.element_call_audio_device_speaker)
+        events.assertSingle(ElementCallScreenEvent.SelectAudioDevice(A_SPEAKER))
+    }
+
+    @Test
     fun `between the earpiece and the speaker alone the audio button toggles, with no picker`() = runAndroidComposeUiTest<ComponentActivity> {
         val events = EventsRecorder<ElementCallScreenEvent>()
         setContent {

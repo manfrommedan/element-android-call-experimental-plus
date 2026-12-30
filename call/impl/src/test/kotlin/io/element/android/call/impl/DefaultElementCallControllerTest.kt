@@ -629,9 +629,13 @@ class DefaultElementCallControllerTest {
                 devices.selectedDevice.value = null
                 runCurrent()
                 assertThat(renderer.ringbackOutput).isNull()
+                assertThat(controller.state.value?.selectedAudioDevice).isEqualTo(expected)
                 controller.selectAudioDevice(if (voice) aSpeaker() else anEarpiece())
                 runCurrent()
                 assertThat(renderer.ringbackOutput).isEqualTo(if (voice) aSpeaker() else anEarpiece())
+                assertThat(controller.state.value?.selectedAudioDevice).isEqualTo(renderer.ringbackOutput)
+                advanceTimeBy(1_000)
+                assertThat(controller.state.value?.selectedAudioDevice).isEqualTo(renderer.ringbackOutput)
                 call.status.value = MatrixRtcCallStatus.Connected(0L, degraded = false)
                 runCurrent()
                 assertThat(renderer.ringbackOutput).isNull()

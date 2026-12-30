@@ -93,6 +93,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
@@ -524,6 +525,7 @@ internal class DefaultElementCallController(
     }
 
     /** The outputs, listed and routed, into the snapshot until the call ends. */
+    @OptIn(FlowPreview::class)
     private fun startAudioDevices(preferLoudspeaker: Boolean, nativePlus: Boolean) {
         if (audioDevicesJob != null) return
         hasStartedAudioDevices = true
@@ -532,9 +534,20 @@ internal class DefaultElementCallController(
         // without us asking: a headset is unplugged, or the platform overrides the choice.
         audioDevicesJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             launch(start = CoroutineStart.UNDISPATCHED) {
-                audioDeviceController.devices.collect { value -> updateState { it.copy(audioDevices = value.toImmutableList()) } }
+                audioDeviceController.devices.collect { value ->
+                    val devices = value.toImmutableList()
+                    updateState { state ->
+                        val selected = state.selectedAudioDevice
+                        val removed = nativePlus && selected != null && devices.none { it.id == selected.id && it.type == selected.type }
+                        state.copy(audioDevices = devices, selectedAudioDevice = if (removed) null else selected)
+                    }
+                }
             }
-            audioDeviceController.selectedDevice.collect { value ->
+            // Only smooth transient gaps in the UI. Ringback consumes the raw route, and
+            // confirmed outputs and unplug events reach the screen immediately.
+            val route = audioDeviceController.selectedDevice
+            val displayed = if (nativePlus) route.debounce { if (it == null) 250L else 0L } else route
+            displayed.collect { value ->
                 if (nativePlus && value?.type?.isBuiltIn == false) manualRouteAttempt = null
                 updateState { it.copy(selectedAudioDevice = value) }
             }
