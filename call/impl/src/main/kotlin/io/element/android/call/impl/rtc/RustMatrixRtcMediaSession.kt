@@ -33,7 +33,6 @@ import io.element.android.call.impl.rtc.media.AudioFormat
 import io.element.android.call.impl.rtc.media.AudioPlayback
 import io.element.android.call.impl.rtc.media.ScreenShareLifecycle
 import io.element.android.call.impl.rtc.media.ScreenVideoCapture
-import io.element.android.call.impl.rtc.media.VideoFormat
 import io.element.android.call.impl.util.runCatchingExceptions
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +54,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.matrix.rtc.FfiAudioSourceConfig
 import org.matrix.rtc.FfiLocalTrack
@@ -243,6 +244,7 @@ internal class RustMatrixRtcMediaSession(
      * come back rather than simply mute.
      */
     private var cameraTrack: FfiLocalTrack? = null
+    private val cameraCommands = Mutex()
 
     private val screenCapture = ScreenVideoCapture(context)
 
@@ -639,7 +641,11 @@ internal class RustMatrixRtcMediaSession(
         }
     }
 
-    override suspend fun setCameraEnabled(enabled: Boolean): Result<Unit> = runCatchingExceptions {
+    override suspend fun setCameraEnabled(enabled: Boolean): Result<Unit> = cameraCommands.withLock {
+        changeCamera(enabled)
+    }
+
+    private suspend fun changeCamera(enabled: Boolean): Result<Unit> = runCatchingExceptions {
         if (_isCameraEnabled.value == enabled) return@runCatchingExceptions
 
         if (enabled) {
@@ -692,6 +698,10 @@ internal class RustMatrixRtcMediaSession(
         _isCameraEnabled.value = enabled
         Timber.i("MatrixRTC: camera ${if (enabled) "enabled" else "disabled"} for $localMemberId")
     }.onFailure {
+        if (enabled) {
+            camera.detach()
+            camera.stop()
+        }
         Timber.w(it, "MatrixRTC: failed to ${if (enabled) "enable" else "disable"} the camera")
     }
 
@@ -706,11 +716,13 @@ internal class RustMatrixRtcMediaSession(
         runCatchingExceptions {
             if (enabled) {
                 val resultData = requireNotNull(token?.resultData) { "Missing screen capture grant" }
+                val size = screenCapture.captureSize()
                 screenShare.start(
-                    publish = ::publishScreenShare,
-                    capture = { track, onStopped -> screenCapture.start(track, resultData, onStopped) },
+                    publish = { publishScreenShare(size) },
+                    capture = { track, onStopped -> screenCapture.start(track, resultData, size, onStopped) },
                     unmute = {
                         withContext(ffiDispatcher) { mediaSession.setLocalMuted(FfiStreamKind.SCREEN_SHARE, false) }
+                        check(screenCapture.awaitFirstFrame()) { "No screen frame reached MatrixRTC" }
                     },
                 )
             } else {
@@ -721,14 +733,15 @@ internal class RustMatrixRtcMediaSession(
             Timber.w(it, "MatrixRTC: failed to ${if (enabled) "start" else "stop"} the screen share")
         }
 
-    private suspend fun publishScreenShare(): FfiLocalTrack = withContext(ffiDispatcher) {
+    private suspend fun publishScreenShare(size: Pair<Int, Int>): FfiLocalTrack = withContext(ffiDispatcher) {
+        val (width, height) = size
         mediaSession.publish(
             FfiPublishOptions(
                 kind = FfiStreamKind.SCREEN_SHARE,
                 audio = null,
                 video = FfiVideoSourceConfig(
-                    width = VideoFormat.SCREEN_MAX_EDGE.toUInt(),
-                    height = VideoFormat.SCREEN_MAX_EDGE.toUInt(),
+                    width = width.toUInt(),
+                    height = height.toUInt(),
                 ),
                 // For the same dynacast reason as the camera - see setCameraEnabled and
                 // item 13 in `libraries/rustrtc/FEEDBACK.md`. Arguably wrong for a screen,

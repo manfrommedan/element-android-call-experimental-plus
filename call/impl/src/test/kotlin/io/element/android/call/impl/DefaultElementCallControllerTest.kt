@@ -1840,18 +1840,23 @@ class DefaultElementCallControllerTest {
         assertThat(controller.state.value?.isCameraPermissionRefused).isTrue()
         assertThat(controller.state.value?.isCameraEnabled).isFalse()
         assertThat(session.cameraEnabledCalls).isEmpty()
-        controller.setCameraPermissionGranted(true)
+        controller.enableCameraWithPermission()
         runCurrent()
         assertThat(controller.state.value?.isCameraEnabled).isTrue()
         assertThat(controller.state.value?.selectedAudioDevice).isEqualTo(headset)
-        controller.setCameraEnabled(false)
+        controller.returnToVoice()
         runCurrent()
         assertThat(controller.state.value?.isCameraEnabled).isFalse()
+        assertThat(controller.state.value?.prefersVoiceLayout).isTrue()
         assertThat(controller.state.value?.selectedAudioDevice).isEqualTo(headset)
         assertThat(devices.selections).containsExactlyElementsIn(routes).inOrder()
         assertThat(devices.startCount).isEqualTo(1)
         assertThat(call.connectMediaCount).isEqualTo(1)
         assertThat(session.cameraEnabledCalls).containsExactly(true, false).inOrder()
+        controller.enableCameraWithPermission()
+        runCurrent()
+        assertThat(controller.state.value?.prefersVoiceLayout).isFalse()
+        assertThat(controller.state.value?.isCameraEnabled).isTrue()
         controller.hangUp()
         runCurrent()
         assertThat(devices.stopCount).isEqualTo(1)
@@ -2235,6 +2240,7 @@ class DefaultElementCallControllerTest {
         platform.confirmProjection = { false }
         controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
         runCurrent()
+        assertThat(controller.state.value?.screenShareStartFailed).isTrue()
         platform.confirmProjection = { throw SecurityException() }
         controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
         runCurrent()
@@ -2255,6 +2261,7 @@ class DefaultElementCallControllerTest {
         controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
         runCurrent()
         assertThat(media.isScreenSharing.value).isTrue()
+        assertThat(controller.state.value?.screenShareStartFailed).isFalse()
     }
 
     @Test

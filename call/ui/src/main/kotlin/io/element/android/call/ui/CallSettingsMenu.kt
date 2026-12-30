@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import androidx.compose.ui.tooling.preview.PreviewParameterProvider
+import io.element.android.call.api.ElementCallConnection
 import io.element.android.call.ui.preview.ElementCallPreview
 import io.element.android.call.ui.preview.PreviewsDayNight
 import io.element.android.call.ui.theme.ElementCallTheme
@@ -45,11 +46,12 @@ enum class ElementCallSettingsSheet {
 @Composable
 internal fun CallSettingsMenu(state: ElementCallScreenState, modifier: Modifier = Modifier) {
     var isExpanded by remember { mutableStateOf(false) }
+    val direct = state.isNativePlusEnabled && state.isDm && state.memberCount <= 2 && state.connection == ElementCallConnection.Connected
     // The menu anchors to the composable it is placed in, so the button and the menu share a box.
     Box(modifier = modifier) {
         IconButton(onClick = { isExpanded = true }, modifier = Modifier.testTag(ElementCallTestTags.SETTINGS)) {
             Icon(
-                imageVector = ElementCallTheme.icons.settings,
+                imageVector = if (direct) ElementCallTheme.icons.overflow else ElementCallTheme.icons.settings,
                 contentDescription = stringResource(R.string.element_call_a11y_settings),
                 tint = ElementCallTheme.colors.iconPrimary,
             )
@@ -61,6 +63,17 @@ internal fun CallSettingsMenu(state: ElementCallScreenState, modifier: Modifier 
             // otherwise take the host's theme, and a light-themed host got near-white text on white.
             containerColor = ElementCallTheme.colors.bgSubtlePrimary,
         ) {
+            if (direct && !state.isScreenSharing && state.tiles.none { it.isScreenShare }) {
+                CallSettingsMenuItem(
+                    text = stringResource(R.string.element_call_return_to_voice_android),
+                    icon = ElementCallTheme.icons.voiceCall,
+                    testTag = ElementCallTestTags.RETURN_TO_VOICE,
+                    onClick = {
+                        isExpanded = false
+                        state.eventSink(ElementCallScreenEvent.ReturnToVoice)
+                    },
+                )
+            }
             LocalOpenCameraEffects.current?.let { openEffects ->
                 CallSettingsMenuItem(
                     text = stringResource(R.string.element_call_camera_effects_android),

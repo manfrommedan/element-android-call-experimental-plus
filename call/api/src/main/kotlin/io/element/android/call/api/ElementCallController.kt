@@ -104,6 +104,12 @@ interface ElementCallController {
      */
     fun setCameraPermissionGranted(granted: Boolean)
 
+    /** A camera button tap, not an automatic permission check during join. */
+    fun enableCameraWithPermission() {
+        setCameraPermissionGranted(true)
+        setCameraEnabled(true)
+    }
+
     /**
      * Whether the call screen is on screen: from `onStart` to `onStop`, a configuration change excepted.
      * `ElementCallActivity` reports it; a host drawing the screen elsewhere does. In the lobby the camera and the audio
@@ -120,6 +126,9 @@ interface ElementCallController {
     fun setMicrophoneMuted(muted: Boolean)
 
     fun setCameraEnabled(enabled: Boolean)
+
+    /** Stop sending camera video and return to the direct voice layout without leaving the call. */
+    fun returnToVoice() = setCameraEnabled(false)
 
     fun switchCamera()
 

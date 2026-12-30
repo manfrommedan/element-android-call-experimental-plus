@@ -588,7 +588,9 @@ private fun CallTopBar(state: ElementCallScreenState, modifier: Modifier = Modif
         } else {
             IconButton(
                 onClick = { state.eventSink(ElementCallScreenEvent.Minimize) },
-                modifier = Modifier.align(Alignment.CenterStart),
+                modifier = Modifier.align(Alignment.CenterStart).then(
+                    if (state.isNativePlusEnabled && state.isDm) Modifier.background(Color.Black.copy(alpha = 0.48f), CircleShape) else Modifier
+                ),
             ) {
                 Icon(
                     imageVector = ElementCallTheme.icons.minimize,
@@ -597,7 +599,12 @@ private fun CallTopBar(state: ElementCallScreenState, modifier: Modifier = Modif
                 )
             }
         }
-        CallSettingsMenu(state = state, modifier = Modifier.align(Alignment.CenterEnd))
+        CallSettingsMenu(
+            state = state,
+            modifier = Modifier.align(Alignment.CenterEnd).then(
+                if (state.isNativePlusEnabled && state.isDm) Modifier.background(Color.Black.copy(alpha = 0.48f), CircleShape) else Modifier
+            ),
+        )
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
@@ -799,6 +806,27 @@ private fun CallControlsBar(
         horizontalArrangement = Arrangement.spacedBy(BUTTON_GAP),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (state.isNativePlusEnabled && state.isDm && state.lobby == null && state.memberCount <= 2) {
+            AudioDeviceButton(state)
+            RoundCallButton(
+                onClick = { state.eventSink(ElementCallScreenEvent.ToggleCamera) },
+                icon = if (state.isCameraEnabled) ElementCallTheme.icons.cameraOn else ElementCallTheme.icons.cameraOff,
+                contentDescription = stringResource(
+                    if (state.isCameraEnabled) R.string.element_call_a11y_turn_camera_off else R.string.element_call_a11y_turn_camera_on
+                ),
+                isActive = !state.isCameraEnabled,
+            )
+            RoundCallButton(
+                onClick = { state.eventSink(ElementCallScreenEvent.ToggleMicrophoneMuted) },
+                icon = if (state.isMicrophoneMuted) ElementCallTheme.icons.microphoneOff else ElementCallTheme.icons.microphoneOn,
+                contentDescription = stringResource(
+                    if (state.isMicrophoneMuted) R.string.element_call_a11y_unmute_microphone else R.string.element_call_a11y_mute_microphone
+                ),
+                isActive = state.isMicrophoneMuted,
+            )
+            CallBarSlotAndHangUp(state, leadingGap = false)
+            return@Row
+        }
         // While the lobby loads nothing is known to show: settings and Close alone work (045 R59).
         val isLoading = state.lobby is ElementCallLobbyState.Loading
         // Refused in the lobby, there is no microphone to mute (045 R27).
@@ -841,7 +869,7 @@ private fun CallControlsBar(
 
 /** The bar's last two places: the slot, grown in and out as it comes and goes, then hang up. */
 @Composable
-private fun CallBarSlotAndHangUp(state: ElementCallScreenState) {
+private fun CallBarSlotAndHangUp(state: ElementCallScreenState, leadingGap: Boolean = true) {
     val slot = state.barSlot
     // Kept while it shrinks away, so the exit shows the button that is leaving.
     val shownSlot = remember { SlotHolder() }
@@ -849,11 +877,11 @@ private fun CallBarSlotAndHangUp(state: ElementCallScreenState) {
     run {
         AnimatedVisibility(visible = slot != null, enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut()) {
             Row {
-                Spacer(Modifier.width(BUTTON_GAP))
+                if (leadingGap) Spacer(Modifier.width(BUTTON_GAP))
                 shownSlot.value?.let { CallBarSlot(state, it) }
             }
         }
-        Spacer(Modifier.width(BUTTON_GAP))
+        if (leadingGap || slot != null) Spacer(Modifier.width(BUTTON_GAP))
         RoundCallButton(
             onClick = { state.eventSink(ElementCallScreenEvent.HangUp) },
             icon = ElementCallTheme.icons.endCall,
@@ -954,7 +982,7 @@ private fun AudioDeviceButton(state: ElementCallScreenState) {
             val other = state.audioDevices.builtInToggleTarget(state.selectedAudioDevice)
             if (other != null) state.eventSink(ElementCallScreenEvent.SelectAudioDevice(other)) else isPickerVisible = true
         },
-        icon = selectedType.icon(),
+        icon = if (state.isNativePlusEnabled && selectedType == CallAudioDeviceType.EARPIECE) ElementCallTheme.icons.voiceCall else selectedType.icon(),
         contentDescription = stringResource(R.string.element_call_audio_output_title),
         // Highlighted when audio goes anywhere but the earpiece - loudspeaker, headset, Bluetooth -
         // as the design has it: the earpiece is the quiet, private default.

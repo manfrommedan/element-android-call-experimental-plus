@@ -26,6 +26,7 @@ import io.element.android.call.api.analytics.ElementCallAnalytics
 import io.element.android.call.api.audio.AudioFocus
 import io.element.android.call.api.audio.CallAudioDevice
 import io.element.android.call.api.audio.CallAudioDeviceController
+import io.element.android.call.api.audio.CallAudioDeviceType
 import io.element.android.call.api.rtc.MatrixRtcCall
 import io.element.android.call.api.rtc.MatrixRtcCallEnd
 import io.element.android.call.api.rtc.MatrixRtcCallEvent
@@ -799,16 +800,33 @@ internal class DefaultElementCallController(
         }
     }
 
-    override fun setCameraPermissionGranted(granted: Boolean) {
+    override fun setCameraPermissionGranted(granted: Boolean) = answerCameraPermission(granted, explicit = false)
+
+    override fun enableCameraWithPermission() = answerCameraPermission(granted = true, explicit = true)
+
+    private fun answerCameraPermission(granted: Boolean, explicit: Boolean) {
         val attemptId = _state.value?.attemptId ?: return
         scope.launch {
             val session = mutex.withLock {
                 val current = _state.value ?: return@launch
                 if (current.attemptId != attemptId || current.connection == ElementCallConnection.Ended) return@launch
-                applyCameraPermission(granted)
+                if (!explicit || !current.isCameraPermissionGranted) {
+                    val target = runCatchingExceptions { applyCameraPermission(granted) }.getOrElse {
+                        Timber.w("ElementCall: camera service upgrade failed (%s)", it.javaClass.simpleName)
+                        updateState { state -> state.copy(isCameraPermissionGranted = false) }
+                        return@launch
+                    }
+                    if (!explicit) return@withLock target
+                }
+                isCameraChosenByUser = true
+                joinsWithCamera = true
+                if (call == null) updateState { it.copy(isCameraEnabled = true) }
+                call
             }
             if (session != null) {
-                session.setCameraEnabled(true)
+                if (session.setCameraEnabled(true).isSuccess && explicit) {
+                    updateState { if (it.attemptId == attemptId) it.copy(prefersVoiceLayout = false) else it }
+                }
             } else if (_state.value?.attemptId == attemptId) {
                 syncCamera()
             }
@@ -885,13 +903,22 @@ internal class DefaultElementCallController(
      * runCall reads it back. Once there is a call, its own flow takes over and keeps the button
      * honest - a camera that refuses to start puts it back off.
      */
-    override fun setCameraEnabled(enabled: Boolean) {
+    override fun setCameraEnabled(enabled: Boolean) = changeCamera(enabled, returnToVoice = false)
+
+    override fun returnToVoice() = changeCamera(enabled = false, returnToVoice = true)
+
+    private fun changeCamera(enabled: Boolean, returnToVoice: Boolean) {
         val attemptId = _state.value?.attemptId ?: return
         scope.launch {
             val session = mutex.withLock {
                 val current = _state.value ?: return@launch
                 if (current.attemptId != attemptId || current.connection == ElementCallConnection.Ended) return@launch
                 val active = call
+                if (returnToVoice &&
+                    (!current.callData.hasDirectFeedback || active == null || current.isScreenSharing || current.memberCount > 2)) {
+                        return@launch
+                    }
+                if (enabled && active != null && !current.isCameraPermissionGranted) return@launch
                 if (active == null) {
                     joinsWithCamera = enabled
                     isCameraChosenByUser = true
@@ -900,7 +927,15 @@ internal class DefaultElementCallController(
                 active
             }
             if (session != null) {
-                session.setCameraEnabled(enabled)
+                if (session.setCameraEnabled(enabled).isFailure) return@launch
+                mutex.withLock {
+                    val current = _state.value ?: return@launch
+                    if (call !== session || current.attemptId != attemptId || session.isCameraEnabled.value != enabled) return@launch
+                    if (enabled || returnToVoice) updateState { it.copy(prefersVoiceLayout = returnToVoice) }
+                    if (returnToVoice && current.selectedAudioDevice?.type == CallAudioDeviceType.SPEAKER) {
+                        current.audioDevices.firstOrNull { it.type == CallAudioDeviceType.EARPIECE }?.let(::selectAudioDevice)
+                    }
+                }
             } else if (_state.value?.attemptId == attemptId) {
                 syncCamera()
             }
@@ -1012,6 +1047,7 @@ internal class DefaultElementCallController(
                 mutex.withLock {
                     if (call !== session || _state.value?.isScreenShareAvailable != true || projectionRequested) return@launch
                     projectionRequested = true
+                    updateState { it.copy(screenShareStartFailed = false) }
                     projectionStart = coroutineContext.job
                 }
                 session
@@ -1024,6 +1060,7 @@ internal class DefaultElementCallController(
                 if (ready == true && call === currentCall) {
                     started = currentCall.setScreenShareEnabled(enabled = true, token = token).isSuccess
                 }
+                if (!started) updateState { if (it.attemptId == attemptId) it.copy(screenShareStartFailed = true) else it }
             } finally {
                 withContext(NonCancellable) {
                     mutex.withLock { if (call === currentCall) projectionStart = null }

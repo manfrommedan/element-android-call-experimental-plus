@@ -47,6 +47,7 @@ object ElementCallTestTags {
     /** The settings menu's Preferences item and the sheet it opens (feature-hq 037, 043), named as iOS names them. */
     const val PREFERENCES = "element_call_preferences"
     const val CAMERA_EFFECTS = "element_call_camera_effects"
+    const val RETURN_TO_VOICE = "element_call_return_to_voice"
     const val PREFERENCES_SHEET = "element_call_preferences_sheet"
     const val PREFERENCES_SHOW_REACTIONS = "element_call_preferences_show_reactions"
     const val PREFERENCES_PLAY_REACTION_SOUNDS = "element_call_preferences_play_reaction_sounds"

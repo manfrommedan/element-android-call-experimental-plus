@@ -124,7 +124,11 @@ internal class CameraEffectPipeline(
         runCatchingExceptions {
             val bitmap = decodeCameraBackground(context, selected)
             try {
-                gallery.save { output -> bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output) } != null
+                val saved = gallery.save { output -> bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output) }
+                if (saved != null) {
+                    synchronized(lock) { updateSelection(MatrixRtcCameraEffect.PHOTO, Uri.fromFile(saved), saved.nameWithoutExtension) }
+                }
+                saved != null
             } finally {
                 bitmap.recycle()
             }

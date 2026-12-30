@@ -14,6 +14,14 @@ import java.nio.ByteOrder
 
 class CameraBackgroundProcessorTest {
     @Test
+    fun `uncertain edges blend while low confidence pixels are fully replaced`() {
+        val frame = frame(4, 1)
+        val mask = checkNotNull(CameraMask.fromConfidence(4, 1, confidence(0.1f, 0.5f, 0.7f, 1f)))
+        assertThat(composite(frame, mask, intArrayOf(0), 1, 1)).isTrue()
+        assertThat(frame.y).isEqualTo(byteArrayOf(16, 16, 58, 100))
+    }
+
+    @Test
     fun `foreground stays aligned on a rectangular frame at each rotation`() {
         for ((rotation, foregroundIndex) in mapOf(0 to 0, 90 to 3, 180 to 5, 270 to 2)) {
             val frame = frame(width = 3, height = 2, rotation = rotation)

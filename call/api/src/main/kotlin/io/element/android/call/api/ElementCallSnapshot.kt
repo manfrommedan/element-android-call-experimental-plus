@@ -183,6 +183,9 @@ data class ElementCallSnapshot(
     val membersMissingKeys: ImmutableSet<String> = persistentSetOf(),
     /** Local identity for Android permission results. Stable across lobby, join and reconnection. */
     val attemptId: String? = null,
+    /** Local UI choice, independent of the intent used to ring the peer. */
+    val prefersVoiceLayout: Boolean = false,
+    val screenShareStartFailed: Boolean = false,
 ) {
     /**
      * Whether anybody in the call is sending a picture - a camera or a screen, ours or theirs.
@@ -199,7 +202,8 @@ data class ElementCallSnapshot(
      * the order in its window so the tiles most likely to carry video are in it.
      */
     val hasVideo: Boolean
-        get() = isCameraEnabled || roster.detail.values.any { it.hasVideo }
+        get() = isCameraEnabled || isScreenSharing || roster.order.any { it.id.kind == MatrixRtcTileKind.SCREEN_SHARE } ||
+            (!(prefersVoiceLayout && memberCount <= 2) && roster.detail.values.any { it.hasVideo })
 
     /**
      * Two people, the other filling the stage: our tile and one remote person, and no remote screen share. Such

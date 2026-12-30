@@ -12,6 +12,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -310,6 +311,13 @@ internal fun rememberCallPermissions(controller: ElementCallController, current:
     val context = LocalContext.current
     val activity = LocalActivity.current
     val attemptId = current.attemptId
+    var failureShown by rememberSaveable(attemptId) { mutableStateOf(false) }
+    LaunchedEffect(current.screenShareStartFailed) {
+        if (current.screenShareStartFailed && !failureShown) {
+            Toast.makeText(context, R.string.element_call_screen_share_failed_android, Toast.LENGTH_LONG).show()
+        }
+        failureShown = current.screenShareStartFailed
+    }
     fun stillCurrent() = controller.state.value?.let { it.attemptId == attemptId } == true
     // After a first refusal the system still asks; after a second, or "don't ask again", it answers alone (045 R27).
     val canRequestMicrophone = remember { mutableStateOf(false) }
@@ -328,12 +336,13 @@ internal fun rememberCallPermissions(controller: ElementCallController, current:
     var cameraRationaleBefore by remember { mutableStateOf(false) }
     val cameraTapLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!stillCurrent()) return@rememberLauncherForActivityResult
-        controller.setCameraPermissionGranted(granted)
         if (granted) {
-            // The tap is the ask: a voice call tapped while joining has no call yet to turn the camera on in (042 R3).
-            controller.setCameraEnabled(true)
-        } else if (isRefusedWithoutAsking(granted, cameraRationaleBefore, activity.shouldShowCameraRationale())) {
-            isCameraRefusedDialogVisible.value = true
+            controller.enableCameraWithPermission()
+        } else {
+            controller.setCameraPermissionGranted(false)
+            if (isRefusedWithoutAsking(false, cameraRationaleBefore, activity.shouldShowCameraRationale())) {
+                isCameraRefusedDialogVisible.value = true
+            }
         }
     }
     // Not a permission request: the screen-capture dialog returns an Intent that *is* the grant,
@@ -420,9 +429,7 @@ internal fun rememberCallPermissions(controller: ElementCallController, current:
         CallPermissions(
             requestCamera = {
                 if (context.isGranted(Manifest.permission.CAMERA)) {
-                    controller.setCameraPermissionGranted(true)
-                    // The tap is the ask: in the lobby a grant only records, so a camera allowed in settings comes on here (042 R12).
-                    controller.setCameraEnabled(true)
+                    controller.enableCameraWithPermission()
                 } else {
                     cameraRationaleBefore = activity.shouldShowCameraRationale()
                     cameraTapLauncher.launch(Manifest.permission.CAMERA)

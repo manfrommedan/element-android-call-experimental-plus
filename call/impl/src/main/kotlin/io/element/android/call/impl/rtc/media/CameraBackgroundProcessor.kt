@@ -157,23 +157,24 @@ internal fun decodeCameraBackground(context: Context, uri: Uri): Bitmap {
     return checkNotNull(resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) })
 }
 
-internal class CameraMask private constructor(val width: Int, val height: Int, private val foreground: BooleanArray) {
-    fun isForeground(index: Int): Boolean = foreground[index]
-
+internal class CameraMask private constructor(val width: Int, val height: Int, val alpha: ByteArray) {
     companion object {
         fun fromConfidence(width: Int, height: Int, buffer: ByteBuffer): CameraMask? {
             if (width <= 0 || height <= 0) return null
             val size = width.toLong() * height
             if (buffer.remaining() % Float.SIZE_BYTES != 0 || size != (buffer.remaining() / Float.SIZE_BYTES).toLong()) return null
             val confidence = buffer.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer()
-            val foreground = BooleanArray(size.toInt()) {
+            var hasBackground = false
+            val alpha = ByteArray(size.toInt()) {
                 val value = confidence.get()
                 if (value !in 0f..1f) return null
-                value > 0.5f
+                if (value <= 0.5f) hasBackground = true
+                // Feather inward only: low-confidence pixels must not reveal the original room.
+                val t = ((value - 0.5f) * 2.5f).coerceIn(0f, 1f)
+                (255f * t * t * (3f - 2f * t) + 0.5f).toInt().toByte()
             }
-            // A fully foreground mask would publish the original frame untouched.
-            if (foreground.all { it }) return null
-            return CameraMask(width, height, foreground)
+            if (!hasBackground) return null
+            return CameraMask(width, height, alpha)
         }
     }
 }
@@ -190,40 +191,46 @@ private fun rotatedIndex(x: Int, y: Int, width: Int, height: Int, targetWidth: I
 internal fun composite(frame: PackedVideoFrame, mask: CameraMask, background: IntArray, backgroundWidth: Int, backgroundHeight: Int): Boolean {
     val width = frame.width
     val height = frame.height
-    fun isForeground(x: Int, y: Int): Boolean =
-        mask.isForeground(rotatedIndex(x, y, width, height, mask.width, mask.height, frame.rotation))
-
-    fun backgroundAt(x: Int, y: Int): Int =
-        background[rotatedIndex(x, y, width, height, backgroundWidth, backgroundHeight, frame.rotation)]
+    // Each rotation maps x and y independently. Split the lookup so scaling divisions
+    // are paid once per row and column rather than for every Y, U and V sample.
+    val maskX = IntArray(width) { rotatedIndex(it, 0, width, height, mask.width, mask.height, frame.rotation) }
+    val bgX = IntArray(width) { rotatedIndex(it, 0, width, height, backgroundWidth, backgroundHeight, frame.rotation) }
+    val chromaWidth = I420Buffers.chromaWidth(width)
+    val coverage = IntArray(chromaWidth)
 
     var replacedBackground = false
     for (y in 0 until height) {
+        val maskRow = rotatedIndex(0, y, width, height, mask.width, mask.height, frame.rotation) - maskX[0]
+        val bgRow = rotatedIndex(0, y, width, height, backgroundWidth, backgroundHeight, frame.rotation) - bgX[0]
+        if (y % 2 == 0) coverage.fill(255)
         for (x in 0 until width) {
-            if (isForeground(x, y)) continue
-            replacedBackground = true
-            val rgb = backgroundAt(x, y)
+            val alpha = mask.alpha[maskRow + maskX[x]].toInt() and 255
+            if (alpha == 255) continue
+            if (alpha == 0) replacedBackground = true
+            coverage[x / 2] = minOf(coverage[x / 2], alpha)
+            val rgb = background[bgRow + bgX[x]]
             val r = rgb shr 16 and 255
             val g = rgb shr 8 and 255
             val b = rgb and 255
-            frame.y[y * width + x] = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte()
+            val index = y * width + x
+            frame.y[index] = blend(frame.y[index], ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16, alpha)
         }
-    }
-    if (!replacedBackground) return false
-
-    val chromaWidth = I420Buffers.chromaWidth(width)
-    for (y in 0 until height step 2) {
-        for (x in 0 until width step 2) {
-            val right = minOf(x + 1, width - 1)
-            val bottom = minOf(y + 1, height - 1)
-            if (isForeground(x, y) && isForeground(right, y) && isForeground(x, bottom) && isForeground(right, bottom)) continue
-            val rgb = backgroundAt(x, y)
+        if (y % 2 == 0 && y + 1 < height) continue
+        val chromaRow = rotatedIndex(0, y and -2, width, height, backgroundWidth, backgroundHeight, frame.rotation) - bgX[0]
+        for (x in coverage.indices) {
+            val alpha = coverage[x]
+            if (alpha == 255) continue
+            val rgb = background[chromaRow + bgX[x * 2]]
             val r = rgb shr 16 and 255
             val g = rgb shr 8 and 255
             val b = rgb and 255
-            val index = y / 2 * chromaWidth + x / 2
-            frame.u[index] = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).toByte()
-            frame.v[index] = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).toByte()
+            val index = y / 2 * chromaWidth + x
+            frame.u[index] = blend(frame.u[index], ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128, alpha)
+            frame.v[index] = blend(frame.v[index], ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128, alpha)
         }
     }
-    return true
+    return replacedBackground
 }
+
+private fun blend(camera: Byte, background: Int, alpha: Int): Byte =
+    if (alpha == 0) background.toByte() else (((camera.toInt() and 255) * alpha + background * (255 - alpha) + 127) / 255).toByte()

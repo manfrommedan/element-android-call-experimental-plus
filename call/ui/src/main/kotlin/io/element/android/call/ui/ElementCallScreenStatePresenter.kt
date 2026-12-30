@@ -185,6 +185,7 @@ fun rememberElementCallScreenState(
         when (event) {
             is ElementCallScreenEvent.SetMicrophonePermissionGranted -> controller.setMicrophonePermissionGranted(event.granted)
             is ElementCallScreenEvent.SetCameraPermissionGranted -> controller.setCameraPermissionGranted(event.granted)
+            ElementCallScreenEvent.ReturnToVoice -> controller.returnToVoice()
             ElementCallScreenEvent.ToggleCamera -> {
                 if (current?.isCameraPermissionGranted == true) {
                     controller.setCameraEnabled(!current.isCameraEnabled)

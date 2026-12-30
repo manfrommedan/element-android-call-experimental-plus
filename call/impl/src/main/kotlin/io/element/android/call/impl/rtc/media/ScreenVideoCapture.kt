@@ -12,8 +12,11 @@ import android.content.Intent
 import android.media.projection.MediaProjection
 import android.os.Build
 import android.util.DisplayMetrics
+import android.view.Display
 import android.view.WindowManager
 import io.element.android.call.impl.util.runCatchingExceptions
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import livekit.org.webrtc.CapturerObserver
 import livekit.org.webrtc.EglBase
 import livekit.org.webrtc.ScreenCapturerAndroid
@@ -50,7 +53,11 @@ internal class ScreenVideoCapture(private val context: Context) {
     private var eglBase: EglBase? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var capturer: ScreenCapturerAndroid? = null
+    @Volatile
     private var track: FfiLocalTrack? = null
+    private var firstFrame = CompletableDeferred<Boolean>()
+
+    suspend fun awaitFirstFrame(): Boolean = withTimeoutOrNull(5_000) { firstFrame.await() } == true
 
     private val publisher = VideoFramePublisher(label = "screen", framesPerLog = FRAMES_PER_LOG)
 
@@ -64,7 +71,7 @@ internal class ScreenVideoCapture(private val context: Context) {
      * the system UI, or the platform revoking it. Called on a binder thread.
      * @return whether capture started. False means nothing was claimed and nothing needs stopping.
      */
-    fun start(track: FfiLocalTrack, permissionData: Intent, onStopped: () -> Unit): Boolean {
+    fun start(track: FfiLocalTrack, permissionData: Intent, size: Pair<Int, Int>, onStopped: () -> Unit): Boolean {
         if (capturer != null) return true
 
         val egl = EglBase.create()
@@ -77,18 +84,24 @@ internal class ScreenVideoCapture(private val context: Context) {
             return false
         }
 
+        val ready = CompletableDeferred<Boolean>()
+        firstFrame = ready
         val projectionCallback = object : MediaProjection.Callback() {
             override fun onStop() {
+                ready.complete(false)
                 Timber.i("MatrixRTC: screen capture stopped from outside the app")
                 onStopped()
             }
         }
         val screenCapturer = ScreenCapturerAndroid(permissionData, projectionCallback)
-        val (width, height) = captureSize()
+        val (width, height) = size
 
         // Claiming the projection happens inside initialize(), so this is where a missing
         // mediaProjection foreground service surfaces - as a SecurityException on Android 14+,
         // which would otherwise take the process down.
+        // A static display may produce just one frame, even before startCapture returns.
+        publisher.reset()
+        this.track = track
         val started = runCatchingExceptions {
             screenCapturer.initialize(helper, context, capturerObserver)
             screenCapturer.startCapture(width, height, VideoFormat.SCREEN_FPS)
@@ -97,6 +110,7 @@ internal class ScreenVideoCapture(private val context: Context) {
         }.isSuccess
 
         if (!started) {
+            this.track = null
             // startCapture may have obtained the projection before a later setup step failed.
             runCatchingExceptions { screenCapturer.stopCapture() }
             runCatchingExceptions { screenCapturer.dispose() }
@@ -105,11 +119,9 @@ internal class ScreenVideoCapture(private val context: Context) {
             return false
         }
 
-        this.track = track
         eglBase = egl
         surfaceTextureHelper = helper
         capturer = screenCapturer
-        publisher.reset()
         Timber.i("MatrixRTC: capturing the screen at ${width}x$height@${VideoFormat.SCREEN_FPS}")
         return true
     }
@@ -122,6 +134,7 @@ internal class ScreenVideoCapture(private val context: Context) {
      * context.
      */
     fun stop() {
+        firstFrame.complete(false)
         capturer?.let { screenCapturer ->
             runCatchingExceptions { screenCapturer.stopCapture() }
                 .onFailure { Timber.w(it, "MatrixRTC: screen capture did not stop cleanly") }
@@ -149,7 +162,7 @@ internal class ScreenVideoCapture(private val context: Context) {
         }
 
         override fun onFrameCaptured(frame: VideoFrame) {
-            publisher.publish(track ?: return, frame)
+            if (publisher.publish(track ?: return, frame) && !firstFrame.isCompleted) firstFrame.complete(true)
         }
     }
 
@@ -165,7 +178,7 @@ internal class ScreenVideoCapture(private val context: Context) {
      * dimensions are forced even - I420 has half-resolution chroma planes, so an odd dimension has no
      * exact representation.
      */
-    private fun captureSize(): Pair<Int, Int> {
+    fun captureSize(): Pair<Int, Int> {
         val (screenWidth, screenHeight) = screenSize()
         val longest = maxOf(screenWidth, screenHeight)
         if (longest <= 0) return VideoFormat.SCREEN_MAX_EDGE to VideoFormat.SCREEN_MAX_EDGE
@@ -174,16 +187,19 @@ internal class ScreenVideoCapture(private val context: Context) {
     }
 
     private fun screenSize(): Pair<Int, Int> {
-        val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return 0 to 0
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.currentWindowMetrics.bounds
-            bounds.width() to bounds.height()
-        } else {
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.getRealMetrics(metrics)
-            metrics.widthPixels to metrics.heightPixels
+        // The RTC stack owns an application context. Window metrics require a visual context.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val display = context.getSystemService(android.hardware.display.DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+            if (display != null) {
+                val window = context.createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION, null)
+                val bounds = window.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds
+                if (bounds != null && !bounds.isEmpty) return bounds.width() to bounds.height()
+            }
         }
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        context.getSystemService(WindowManager::class.java)?.defaultDisplay?.getRealMetrics(metrics)
+        return metrics.widthPixels to metrics.heightPixels
     }
 
     private fun makeEven(value: Int) = value / 2 * 2

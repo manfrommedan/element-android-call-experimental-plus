@@ -12,11 +12,13 @@
     <string name="element_call_camera_effect_blur_android">Размыть фон</string>
     <string name="element_call_camera_effect_arc_android">Фон «Дуга»</string>
     <string name="element_call_camera_effect_glow_android">Фон «Сияние»</string>
-    <string name="element_call_camera_effect_choose_photo_android">Выбрать фото</string>
+    <string name="element_call_return_to_voice_android">Перейти на голосовой вызов</string>
+    <string name="element_call_screen_share_failed_android">Не удалось начать демонстрацию экрана. Попробуйте ещё раз.</string>
+    <string name="element_call_camera_effect_choose_photo_android">Использовать один раз без сохранения</string>
     <string name="element_call_camera_effect_photo_android">Фото на фоне</string>
     <string name="element_call_camera_effect_photo_picker_unavailable_android">Нет приложения для выбора фотографий.</string>
     <string name="element_call_camera_effect_gallery_title_android">Сохранённые фоны</string>
-    <string name="element_call_camera_effect_gallery_add_android">Сохранить фото для следующих звонков</string>
+    <string name="element_call_camera_effect_gallery_add_android">Добавить фото в фоны и применить</string>
     <string name="element_call_camera_effect_gallery_full_android">Лимит сохранённых фонов: %1$d. Удалите один из них, чтобы добавить новый.</string>
     <string name="element_call_camera_effect_gallery_photo_android">Использовать сохранённый фон № %1$d</string>
     <string name="element_call_camera_effect_gallery_remove_android">Удалить сохранённый фон № %1$d</string>

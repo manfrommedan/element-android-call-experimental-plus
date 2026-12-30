@@ -35,7 +35,7 @@ import timber.log.Timber
 internal class VideoFramePublisher(
     private val label: String,
     private val framesPerLog: Long,
-    private val onFrame: (MatrixRtcVideoFrame) -> Unit = {},
+    private val onFrame: ((MatrixRtcVideoFrame) -> Unit)? = null,
 ) {
     private var frameCount = 0L
     private var hasWarnedAboutConversion = false
@@ -56,9 +56,7 @@ internal class VideoFramePublisher(
      * The frame is not ours to release - the capturer's session releases it once the callback
      * returns, and a consumer that wants to keep it must retain it. We copy instead, so we never do.
      */
-    fun publish(track: FfiLocalTrack?, frame: VideoFrame) {
-        pack(frame)?.let { publish(track, it) }
-    }
+    fun publish(track: FfiLocalTrack?, frame: VideoFrame): Boolean = pack(frame)?.let { publish(track, it) } ?: false
 
     fun pack(frame: VideoFrame): PackedVideoFrame? {
         val i420 = frame.buffer.toI420()
@@ -90,13 +88,13 @@ internal class VideoFramePublisher(
         }
     }
 
-    fun publish(track: FfiLocalTrack?, frame: PackedVideoFrame) {
+    fun publish(track: FfiLocalTrack?, frame: PackedVideoFrame): Boolean {
         val (width, height, rotationDegrees, timestampUs, packedY, packedU, packedV) = frame
         val chromaWidth = I420Buffers.chromaWidth(width)
         val chromaHeight = I420Buffers.chromaHeight(height)
 
         // Avoid queuing media frames behind membership and stats on the session's FFI dispatcher.
-        if (track != null) {
+        val submitted = track != null &&
             runCatchingExceptions {
                 track.captureVideo(
                     FfiVideoFrameData(
@@ -118,12 +116,11 @@ internal class VideoFramePublisher(
                     hasWarnedAboutPublishing = true
                     Timber.w(it, "MatrixRTC: cannot publish a captured $label frame, no video will reach the call")
                 }
-            }
-        }
+            }.isSuccess
 
         // After publishing, and outside the failure branch above: a preview that keeps working while
         // nothing reaches the call is what separates "the capture is broken" from "the transport is".
-        onFrame(
+        onFrame?.invoke(
             MatrixRtcVideoFrame(
                 width = width,
                 height = height,
@@ -144,6 +141,7 @@ internal class VideoFramePublisher(
         if (frameCount == 1L || frameCount % framesPerLog == 0L) {
             Timber.i("MatrixRTC: captured $frameCount $label frame(s), ${width}x$height rotated $rotationDegrees")
         }
+        return submitted
     }
 
     private companion object {

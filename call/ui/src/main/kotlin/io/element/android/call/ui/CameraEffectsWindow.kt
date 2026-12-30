@@ -56,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -109,7 +110,8 @@ internal fun CameraEffectsWindow(
         }.distinctUntilChanged()
     }.collectAsState(initial = null)
     val scope = rememberCoroutineScope()
-    var pendingPhoto by remember { mutableStateOf<PendingBackgroundPhoto?>(null) }
+    val attemptId = controller.state.value?.attemptId
+    var savePickedPhoto by rememberSaveable(attemptId) { mutableStateOf<Boolean?>(null) }
     var showPicker by remember(effects) { mutableStateOf(false) }
     var gallery by remember(effects) { mutableStateOf(emptyList<MatrixRtcCameraBackground>()) }
     var isBusy by remember(effects) { mutableStateOf(false) }
@@ -129,16 +131,16 @@ internal fun CameraEffectsWindow(
         }
     }
     val photoPicker = rememberLauncherForActivityResult(CallBackgroundPhotoPicker) { uri ->
-        val request = pendingPhoto
-        pendingPhoto = null
-        if (request != null && request.effects === controller.cameraEffects) {
+        val save = savePickedPhoto
+        savePickedPhoto = null
+        if (save != null && attemptId == controller.state.value?.attemptId && effects === controller.cameraEffects) {
             showPicker = !isFloating
-            if (request.save) {
+            if (save) {
                 if (uri != null) {
                     isBusy = true
                     scope.launch {
                         try {
-                            if (request.effects.savePhoto(uri.toString())) {
+                            if (effects.savePhoto(uri.toString())) {
                                 galleryRevision++
                             } else {
                                 error = R.string.element_call_camera_effect_gallery_save_failed_android
@@ -149,19 +151,19 @@ internal fun CameraEffectsWindow(
                     }
                 }
             } else if (uri != null) {
-                request.effects.selectPhoto(uri.toString())
+                effects.selectPhoto(uri.toString())
             }
         }
     }
     fun pickPhoto(save: Boolean) {
-        if (pendingPhoto != null) return
-        pendingPhoto = PendingBackgroundPhoto(effects, save)
+        if (savePickedPhoto != null) return
+        savePickedPhoto = save
         error = null
         try {
             photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             showPicker = false
         } catch (_: ActivityNotFoundException) {
-            pendingPhoto = null
+            savePickedPhoto = null
             error = R.string.element_call_camera_effect_photo_picker_unavailable_android
         }
     }
@@ -224,15 +226,15 @@ internal fun CameraEffectsWindow(
                                 error = null
                                 effects.select(it)
                             }
-                            TextButton(enabled = !isBusy, onClick = { pickPhoto(save = false) }) {
-                                Text(stringResource(R.string.element_call_camera_effect_choose_photo_android))
-                            }
                             val galleryIsFull = gallery.size >= effects.savedPhotoLimit
                             TextButton(enabled = !isBusy && !galleryIsFull, onClick = { pickPhoto(save = true) }) {
                                 Text(stringResource(R.string.element_call_camera_effect_gallery_add_android))
                             }
                             if (galleryIsFull) {
                                 Text(stringResource(R.string.element_call_camera_effect_gallery_full_android, effects.savedPhotoLimit))
+                            }
+                            TextButton(enabled = !isBusy, onClick = { pickPhoto(save = false) }) {
+                                Text(stringResource(R.string.element_call_camera_effect_choose_photo_android))
                             }
                             if (gallery.isNotEmpty()) {
                                 Text(stringResource(R.string.element_call_camera_effect_gallery_title_android))
@@ -370,8 +372,6 @@ private fun BackgroundOption(
         Text(label, textAlign = TextAlign.Center, style = ElementCallTheme.typography.bodyXsRegular)
     }
 }
-
-private data class PendingBackgroundPhoto(val effects: MatrixRtcCameraEffects, val save: Boolean)
 
 private object CallBackgroundPhotoPicker : ActivityResultContracts.PickVisualMedia() {
     override fun createIntent(context: Context, input: PickVisualMediaRequest): Intent =

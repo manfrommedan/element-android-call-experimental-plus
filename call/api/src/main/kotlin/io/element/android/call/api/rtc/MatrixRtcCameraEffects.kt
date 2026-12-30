@@ -48,6 +48,8 @@ interface MatrixRtcCameraEffects {
     fun selectPhoto(uri: String)
 
     suspend fun savedPhotos(): List<MatrixRtcCameraBackground>
+
+    /** Save a private copy and select that exact copy for the current camera. */
     suspend fun savePhoto(uri: String): Boolean
     suspend fun selectSavedPhoto(id: String): Boolean
     suspend fun removeSavedPhoto(id: String): Boolean

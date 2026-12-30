@@ -12,11 +12,13 @@
     <string name="element_call_camera_effect_blur_android">Blur background</string>
     <string name="element_call_camera_effect_arc_android">Arc background</string>
     <string name="element_call_camera_effect_glow_android">Glow background</string>
-    <string name="element_call_camera_effect_choose_photo_android">Choose a photo</string>
+    <string name="element_call_return_to_voice_android">Switch to voice call</string>
+    <string name="element_call_screen_share_failed_android">Could not start screen sharing. Try again.</string>
+    <string name="element_call_camera_effect_choose_photo_android">Use once without saving</string>
     <string name="element_call_camera_effect_photo_android">Photo background</string>
     <string name="element_call_camera_effect_photo_picker_unavailable_android">No photo picker is available.</string>
     <string name="element_call_camera_effect_gallery_title_android">Saved backgrounds</string>
-    <string name="element_call_camera_effect_gallery_add_android">Save a photo for future calls</string>
+    <string name="element_call_camera_effect_gallery_add_android">Add photo to backgrounds and apply</string>
     <string name="element_call_camera_effect_gallery_full_android">You can save up to %1$d backgrounds. Remove one to add another.</string>
     <string name="element_call_camera_effect_gallery_photo_android">Use saved background %1$d</string>
     <string name="element_call_camera_effect_gallery_remove_android">Remove saved background %1$d</string>
