@@ -76,9 +76,12 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
@@ -490,12 +493,14 @@ internal fun CallStage(
                 tile = tile,
                 backdropLevel = tile.backdropLevel(
                     nativePlus = showBackdrops,
-                    level = if (animateSpeech && !tile.hasVideo && isPresent && isVisible.value) {
+                    level = if (animateSpeech && isPresent && isVisible.value &&
+                        (!tile.hasVideo || slot.appearance == CallTileAppearance.Grid || slot.appearance == CallTileAppearance.Spotlight)
+                    ) {
                         state.audioLevels[tile.memberId]?.level
                     } else {
                         null
                     },
-                ),
+                )?.voiceIntensity(),
                 videoFrames = state.videoFrames[tile.tileId],
                 appearance = slot.appearance,
                 slot = slot,
@@ -666,7 +671,7 @@ internal fun CallStage(
 
         // Anchored to the spotlight *slot* rather than to whoever is in it, so it stays put while
         // people move through the slot underneath it; not drawn without one (open question Q1).
-        if (spotlightRect != null && fullscreenId == null) {
+        if (spotlightRect != null && fullscreenId == null && !state.showsGroupCountInTitle) {
             Box(modifier = Modifier.animatedSlot(spotlightRect, isSticky = true, scrollOffset = scrollOffset).zIndex(OVERLAY_Z_INDEX)) {
                 MemberCountPill(
                     count = state.memberCount,
@@ -953,8 +958,10 @@ private fun CameraTileButton(icon: ImageVector, description: String, onClick: ()
 /** How many the core counts in the slot, which is not always how many tiles there are. */
 @Composable
 internal fun MemberCountPill(count: Int, modifier: Modifier = Modifier) {
+    val description = pluralStringResource(R.plurals.element_call_lobby_member_count, count, count)
     Row(
         modifier = modifier
+            .clearAndSetSemantics { contentDescription = description }
             .clip(RoundedCornerShape(percent = 50))
             .background(ElementCallTheme.colors.overlayScrim)
             .padding(horizontal = 10.dp, vertical = 5.dp),

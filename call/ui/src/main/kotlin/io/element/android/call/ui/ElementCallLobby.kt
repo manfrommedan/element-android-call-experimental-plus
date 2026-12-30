@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -43,6 +44,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import androidx.compose.ui.unit.dp
 import io.element.android.call.api.ElementCallLobbyJoinLabel
@@ -86,6 +88,7 @@ internal fun CallLobbyJoinSection(
     eventSink: (ElementCallScreenEvent) -> Unit,
     onExplainMicrophone: () -> Unit,
     modifier: Modifier = Modifier,
+    nativePlus: Boolean = false,
 ) {
     Box(
         modifier = modifier
@@ -98,7 +101,8 @@ internal fun CallLobbyJoinSection(
             lobby = lobby,
             onJoin = { eventSink(ElementCallScreenEvent.Join) },
             onExplainMicrophone = onExplainMicrophone,
-            modifier = Modifier.fillMaxWidth()
+            modifier = if (nativePlus) Modifier.widthIn(max = 420.dp).fillMaxWidth() else Modifier.fillMaxWidth(),
+            nativePlus = nativePlus,
         )
     }
 }
@@ -108,10 +112,40 @@ internal fun CallLobbyJoinSection(
  * many (R41); once it has emptied, that it has ended (R57). Empty otherwise.
  */
 @Composable
-internal fun CallLobbySummary(lobby: ElementCallLobbyState?, isAudioCall: Boolean, modifier: Modifier = Modifier) {
-    val ready = lobby as? ElementCallLobbyState.Ready ?: return
+internal fun CallLobbySummary(state: ElementCallScreenState, modifier: Modifier = Modifier) {
+    val ready = state.lobby as? ElementCallLobbyState.Ready ?: return
     if (ready.isCallEndedNoticeShown) {
         Box(modifier = modifier.height(LOBBY_SUMMARY_HEIGHT), contentAlignment = Alignment.Center) { CallEndedNotice() }
+        return
+    }
+    if (state.isNativePlusEnabled) {
+        Row(
+            modifier = modifier.height(LOBBY_SUMMARY_HEIGHT).padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (ready.memberCount > 0) MemberCountPill(ready.memberCount)
+            Row(
+                modifier = Modifier.weight(1f, fill = false).background(ElementCallTheme.colors.bgSubtleSecondary, CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val muted = state.isMicrophoneMuted || ready.joinUnavailableReason == ElementCallLobbyJoinBlock.MICROPHONE_REFUSED
+                Icon(
+                    imageVector = if (muted) ElementCallTheme.icons.microphoneOff else ElementCallTheme.icons.microphoneOn,
+                    contentDescription = if (muted) stringResource(R.string.element_call_a11y_microphone_muted) else null,
+                    tint = if (muted) ElementCallTheme.colors.iconCritical else ElementCallTheme.colors.iconAccent,
+                    modifier = Modifier.size(18.dp),
+                )
+                val camera = when (ready.camera) {
+                    ElementCallLobbyCamera.ON -> R.string.element_call_a11y_camera_on
+                    ElementCallLobbyCamera.OFF -> R.string.element_call_a11y_camera_off
+                    ElementCallLobbyCamera.NOT_ALLOWED -> R.string.element_call_a11y_camera_not_allowed
+                }
+                Text(stringResource(camera), style = ElementCallTheme.typography.bodySmMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
         return
     }
     if (ready.memberCount <= 0) return
@@ -122,7 +156,7 @@ internal fun CallLobbySummary(lobby: ElementCallLobbyState?, isAudioCall: Boolea
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(
-                imageVector = if (isAudioCall) ElementCallTheme.icons.voiceCall else ElementCallTheme.icons.cameraOn,
+                imageVector = if (state.isAudioCall) ElementCallTheme.icons.voiceCall else ElementCallTheme.icons.cameraOn,
                 contentDescription = null,
                 tint = ElementCallTheme.colors.iconSecondary,
                 modifier = Modifier.size(20.dp),
@@ -172,7 +206,7 @@ private fun CallEndedNotice() {
  * tap says why in a dialog (R27, R51).
  */
 @Composable
-private fun JoinButton(lobby: ElementCallLobbyState, onJoin: () -> Unit, onExplainMicrophone: () -> Unit, modifier: Modifier = Modifier) {
+private fun JoinButton(lobby: ElementCallLobbyState, onJoin: () -> Unit, onExplainMicrophone: () -> Unit, modifier: Modifier, nativePlus: Boolean) {
     val ready = lobby as? ElementCallLobbyState.Ready
     val isBlocked = ready?.joinUnavailableReason != null
     val label = ready?.joinLabel?.let { stringResource(it.text) }
@@ -207,6 +241,26 @@ private fun JoinButton(lobby: ElementCallLobbyState, onJoin: () -> Unit, onExpla
     ) {
         if (label == null) {
             CircularProgressIndicator(color = ElementCallTheme.colors.iconOnSolidPrimary, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+        } else if (nativePlus) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp)
+            ) {
+                Icon(
+                    imageVector = if (ready.camera == ElementCallLobbyCamera.ON) ElementCallTheme.icons.cameraOn else ElementCallTheme.icons.voiceCall,
+                    contentDescription = null,
+                    tint = ElementCallTheme.colors.iconOnSolidPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    label,
+                    style = ElementCallTheme.typography.bodyLgMedium,
+                    color = ElementCallTheme.colors.iconOnSolidPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         } else {
             Text(text = label, style = ElementCallTheme.typography.bodyLgMedium, color = ElementCallTheme.colors.iconOnSolidPrimary)
         }

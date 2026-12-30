@@ -203,7 +203,7 @@ internal fun StageCallTile(
                         modifier = Modifier.fillMaxSize().graphicsLayer { alpha = opacity }.clearAndSetSemantics {},
                         contentAlignment = Alignment.Center,
                     ) {
-                        CallTileBackdrop(tile.userId.value, level = backdropLevel, waiting = false)
+                        CallTileBackdrop(tile.userId.value, waiting = false)
                         Box(Modifier.offset(y = -avatarRaise)) {
                             ElementCallAvatar(tile.userId, tile.roomMember, avatarSize)
                         }
@@ -211,10 +211,14 @@ internal fun StageCallTile(
                 }
             }
         } else {
-            if (backdropLevel != null) CallTileBackdrop(tile.userId.value, level = backdropLevel, waiting = false)
+            if (backdropLevel != null) CallTileBackdrop(tile.userId.value, waiting = false)
             Box(modifier = Modifier.fillMaxSize().offset(y = -avatarRaise), contentAlignment = Alignment.Center) {
                 // One to one, the picture fills the screen and has no edge for the speaking ring.
-                if (appearance == CallTileAppearance.FullBleed) SpeakingPulses(isSpeaking = tile.isActiveSpeaker, avatarSize = ElementCallAvatarSize.Spotlight)
+                if (backdropLevel != null && !rememberReduceMotion()) {
+                    TileVoiceHalo(avatarSize, backdropLevel)
+                } else if (appearance == CallTileAppearance.FullBleed) {
+                    SpeakingPulses(isSpeaking = tile.isActiveSpeaker, avatarSize = ElementCallAvatarSize.Spotlight)
+                }
                 // Falls back to an id-derived avatar when the member list has not loaded yet, rather
                 // than showing nothing: the initial and colour come out of the user id, so the
                 // placeholder is already stable and turns into the real avatar without the tile
@@ -233,6 +237,7 @@ internal fun StageCallTile(
             NamePill(
                 tile = tile,
                 showsHand = isHandInPill,
+                voiceLevel = backdropLevel.takeIf { videoFrames != null },
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(6.dp),
@@ -351,6 +356,7 @@ internal fun NamePill(
     modifier: Modifier = Modifier,
     /** The raised hand and its number in the microphone's place, as the spotlight shows it (009 contract C4). */
     showsHand: Boolean = false,
+    voiceLevel: Float? = null,
 ) {
     Row(
         modifier = modifier
@@ -373,7 +379,11 @@ internal fun NamePill(
             tile.isMuted -> ElementCallTheme.icons.microphoneOff
             else -> ElementCallTheme.icons.microphoneOn
         }
-        if (icon != null) {
+        if (voiceLevel != null && handPosition == null && !tile.isMuted && !tile.isMediaInterrupted &&
+            tile.hasDetail && !tile.isScreenShare && tile.lobbyCamera == null && !rememberReduceMotion()
+        ) {
+            VoiceMeter(voiceLevel)
+        } else if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,

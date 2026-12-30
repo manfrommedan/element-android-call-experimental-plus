@@ -51,7 +51,7 @@ internal fun CallSettingsMenu(state: ElementCallScreenState, modifier: Modifier 
     Box(modifier = modifier) {
         IconButton(onClick = { isExpanded = true }, modifier = Modifier.testTag(ElementCallTestTags.SETTINGS)) {
             Icon(
-                imageVector = if (direct) ElementCallTheme.icons.overflow else ElementCallTheme.icons.settings,
+                imageVector = if (state.isNativePlusEnabled) ElementCallTheme.icons.overflow else ElementCallTheme.icons.settings,
                 contentDescription = stringResource(R.string.element_call_a11y_settings),
                 tint = ElementCallTheme.colors.iconPrimary,
             )

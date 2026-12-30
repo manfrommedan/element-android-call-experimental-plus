@@ -24,6 +24,10 @@ import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.Flow
 
+internal val ElementCallScreenState.showsGroupCountInTitle: Boolean
+    get() = isNativePlusEnabled && !isDm && memberCount > 0 && connection == ElementCallConnection.Connected &&
+        !isLeavingForPictureInPicture && isStageChromeVisible
+
 data class ElementCallScreenState(
     val connection: ElementCallConnection,
     /** The lobby's own state while the call is in it (feature-hq 045), null outside it. */

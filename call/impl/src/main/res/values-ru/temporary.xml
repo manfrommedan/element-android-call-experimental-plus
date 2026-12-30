@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="element_call_notification_call_in_progress_android">Идёт звонок</string>
+    <string name="element_call_notification_calling_android">Вызов…</string>
+    <string name="element_call_notification_channel_name_android">Текущий звонок</string>
+    <string name="element_call_notification_hang_up_android">Завершить</string>
+    <string name="element_call_notification_mute_microphone_android">Выключить микрофон</string>
+    <string name="element_call_notification_unmute_microphone_android">Включить микрофон</string>
+</resources>

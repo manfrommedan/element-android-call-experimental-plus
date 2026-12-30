@@ -7,6 +7,7 @@
 
 package io.element.android.call.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -24,6 +28,7 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.PreviewParameter
@@ -50,6 +55,7 @@ fun AudioDevicePicker(
     selectedDevice: CallAudioDevice?,
     onSelect: (CallAudioDevice) -> Unit,
     onDismiss: () -> Unit,
+    nativePlus: Boolean = false,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -60,7 +66,7 @@ fun AudioDevicePicker(
         containerColor = ElementCallTheme.colors.bgSubtlePrimary,
         contentColor = ElementCallTheme.colors.textPrimary,
     ) {
-        Column(modifier = Modifier.navigationBarsPadding()) {
+        Column(modifier = Modifier.navigationBarsPadding().verticalScroll(rememberScrollState())) {
             Text(
                 text = stringResource(R.string.element_call_audio_output_title),
                 style = ElementCallTheme.typography.bodyLgMedium,
@@ -70,7 +76,8 @@ fun AudioDevicePicker(
             devices.forEach { device ->
                 AudioDeviceRow(
                     device = device,
-                    isSelected = device.id == selectedDevice?.id,
+                    isSelected = device.id == selectedDevice?.id && device.type == selectedDevice.type,
+                    nativePlus = nativePlus,
                     onClick = {
                         onSelect(device)
                         onDismiss()
@@ -86,28 +93,37 @@ private fun AudioDeviceRow(
     device: CallAudioDevice,
     isSelected: Boolean,
     onClick: () -> Unit,
+    nativePlus: Boolean = false,
 ) {
+    val colors = ElementCallTheme.colors
+    val active = nativePlus && isSelected
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (nativePlus) Modifier.padding(horizontal = 12.dp, vertical = 2.dp).clip(RoundedCornerShape(18.dp)) else Modifier)
+            .then(if (active) Modifier.background(colors.iconAccent.copy(alpha = 0.13f)) else Modifier)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Icon(
-            imageVector = device.type.icon(),
+            imageVector = device.type.icon(nativePlus),
             contentDescription = null,
-            tint = ElementCallTheme.colors.iconSecondary,
+            tint = if (active) colors.iconAccent else colors.iconSecondary,
         )
-        Text(
-            text = device.label(),
-            style = ElementCallTheme.typography.bodyMdRegular,
-            color = ElementCallTheme.colors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = device.label(),
+                style = if (active) ElementCallTheme.typography.bodyMdMedium else ElementCallTheme.typography.bodyMdRegular,
+                color = colors.textPrimary,
+                maxLines = if (nativePlus) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (active) {
+                Text(stringResource(R.string.element_call_output_active_android), style = ElementCallTheme.typography.bodySmMedium, color = colors.iconAccent)
+            }
+        }
         if (isSelected) {
             Icon(
                 imageVector = ElementCallTheme.icons.selected,
@@ -143,21 +159,18 @@ private fun CallAudioDeviceType.labelRes(): Int = when (this) {
 }
 
 /**
- * Read as "how loud is this route": speaker is the volume icon, earpiece the struck-through one, so
- * the toolbar button says at a glance whether the phone is on loudspeaker. A handset glyph for the
- * earpiece read as a second call button next to hang-up.
- *
+ * Native+ uses the same handset in the picker and controls. A crossed-out speaker reads as mute.
  * Wired and USB headsets share the headphones icon and are told apart by their label.
  */
 @Composable
-internal fun CallAudioDeviceType.icon() = when (this) {
+internal fun CallAudioDeviceType.icon(nativePlus: Boolean = false) = when (this) {
     CallAudioDeviceType.BLUETOOTH -> ElementCallTheme.icons.bluetooth
     CallAudioDeviceType.USB_HEADSET,
     CallAudioDeviceType.USB_DEVICE,
     CallAudioDeviceType.USB_ACCESSORY,
     CallAudioDeviceType.WIRED_HEADSET,
     CallAudioDeviceType.WIRED_HEADPHONES -> ElementCallTheme.icons.headphones
-    CallAudioDeviceType.EARPIECE -> ElementCallTheme.icons.earpiece
+    CallAudioDeviceType.EARPIECE -> if (nativePlus) ElementCallTheme.icons.voiceCall else ElementCallTheme.icons.earpiece
     CallAudioDeviceType.SPEAKER -> ElementCallTheme.icons.speaker
 }
 
@@ -167,6 +180,12 @@ internal fun CallAudioDeviceType.icon() = when (this) {
 @Composable
 internal fun AudioDeviceRowPreview(@PreviewParameter(CallAudioDevicePreviewParam::class) device: CallAudioDevice) = ElementCallPreview {
     AudioDeviceRow(device = device, isSelected = device.type == CallAudioDeviceType.BLUETOOTH, onClick = {})
+}
+
+@PreviewsDayNight
+@Composable
+internal fun ActiveAudioDeviceRowPreview(@PreviewParameter(CallAudioDevicePreviewParam::class) device: CallAudioDevice) = ElementCallPreview {
+    AudioDeviceRow(device = device, isSelected = true, nativePlus = true, onClick = {})
 }
 
 open class CallAudioDevicePreviewParam : PreviewParameterProvider<CallAudioDevice> {

@@ -5,6 +5,8 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_output_active_android">Currently in use</string>
+    <string name="element_call_duration_android">Duration: %1$s</string>
     <!-- Fork-only defaults. Remove each key when it arrives from element-call/mobile.json. -->
     <string name="element_call_camera_effects_android">Video effects</string>
     <string name="element_call_a11y_swap_camera_tiles_android">Swap large and small video</string>
@@ -14,11 +16,17 @@
     <string name="element_call_camera_effect_glow_android">Glow background</string>
     <string name="element_call_return_to_voice_android">Switch to voice call</string>
     <string name="element_call_screen_share_failed_android">Could not start screen sharing. Try again.</string>
-    <string name="element_call_camera_effect_choose_photo_android">Use once without saving</string>
+    <string name="element_call_camera_effect_choose_photo_android">Use once</string>
+    <string name="element_call_gallery_edit_android">Edit</string>
+    <string name="element_call_gallery_done_android">Done</string>
+    <string name="element_call_gallery_remove_android">Remove</string>
+    <string name="element_call_gallery_remove_title_android">Remove background?</string>
+    <string name="element_call_gallery_remove_description_android">The original photo will stay on your device.</string>
+    <string name="element_call_gallery_remove_active_android">Your background will be blurred instead. The original photo will stay on your device.</string>
     <string name="element_call_camera_effect_photo_android">Photo background</string>
     <string name="element_call_camera_effect_photo_picker_unavailable_android">No photo picker is available.</string>
     <string name="element_call_camera_effect_gallery_title_android">Saved backgrounds</string>
-    <string name="element_call_camera_effect_gallery_add_android">Add photo to backgrounds and apply</string>
+    <string name="element_call_camera_effect_gallery_add_android">Save and use</string>
     <string name="element_call_camera_effect_gallery_full_android">You can save up to %1$d backgrounds. Remove one to add another.</string>
     <string name="element_call_camera_effect_gallery_photo_android">Use saved background %1$d</string>
     <string name="element_call_camera_effect_gallery_remove_android">Remove saved background %1$d</string>

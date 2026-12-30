@@ -29,15 +29,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,6 +71,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.element.android.call.api.ElementCallConnection
@@ -215,45 +218,118 @@ internal fun CameraEffectsWindow(
                                 )
                             }
                         }
-                        Column(
-                            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
+                        val galleryIsFull = gallery.size >= effects.savedPhotoLimit
+                        var editing by remember { mutableStateOf(false) }
+                        var pendingRemoval by remember { mutableStateOf<MatrixRtcCameraBackground?>(null) }
+                        fun applyPhoto(background: MatrixRtcCameraBackground, remove: Boolean) {
+                            if (isBusy) return
+                            isBusy = true
+                            error = null
+                            scope.launch {
+                                try {
+                                    val succeeded = if (remove) effects.removeSavedPhoto(background.id) else effects.selectSavedPhoto(background.id)
+                                    if (remove) {
+                                        galleryRevision++
+                                        if (gallery.size == 1) editing = false
+                                    }
+                                    if (!succeeded) error = R.string.element_call_camera_effect_gallery_action_failed_android
+                                } finally {
+                                    isBusy = false
+                                }
+                            }
+                        }
+                        pendingRemoval?.let { photo ->
+                            AlertDialog(
+                                onDismissRequest = { pendingRemoval = null },
+                                title = { Text(stringResource(R.string.element_call_gallery_remove_title_android)) },
+                                text = {
+                                    val message = if (photo.id == state.savedPhotoId) {
+                                        R.string.element_call_gallery_remove_active_android
+                                    } else {
+                                        R.string.element_call_gallery_remove_description_android
+                                    }
+                                    Text(stringResource(message))
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        pendingRemoval = null
+                                        applyPhoto(photo, remove = true)
+                                    }) {
+                                        Text(stringResource(R.string.element_call_gallery_remove_android), color = ElementCallTheme.colors.textCritical)
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { pendingRemoval = null }) { Text(stringResource(R.string.element_call_action_cancel)) }
+                                },
+                                containerColor = ElementCallTheme.colors.bgSubtlePrimary,
+                                titleContentColor = ElementCallTheme.colors.textPrimary,
+                                textContentColor = ElementCallTheme.colors.textSecondary,
+                            )
+                        }
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(92.dp),
+                            modifier = Modifier.weight(1f, fill = false).padding(bottom = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (state.status == MatrixRtcCameraEffectStatus.UNAVAILABLE) {
-                                Text(stringResource(R.string.element_call_camera_effect_paused_android))
+                                item(span = { GridItemSpan(maxLineSpan) }) { Text(stringResource(R.string.element_call_camera_effect_paused_android)) }
                             }
-                            error?.let { Text(stringResource(it)) }
-                            CameraEffectChoices(effects, state.effect, enabled = !isBusy) {
-                                error = null
-                                effects.select(it)
+                            error?.let { message ->
+                                item(span = { GridItemSpan(maxLineSpan) }) { Text(stringResource(message), color = ElementCallTheme.colors.textCritical) }
                             }
-                            val galleryIsFull = gallery.size >= effects.savedPhotoLimit
-                            TextButton(enabled = !isBusy && !galleryIsFull, onClick = { pickPhoto(save = true) }) {
-                                Text(stringResource(R.string.element_call_camera_effect_gallery_add_android))
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                CameraEffectChoices(effects, state.effect, enabled = !isBusy && !editing) {
+                                    error = null
+                                    effects.select(it)
+                                }
                             }
-                            if (galleryIsFull) {
-                                Text(stringResource(R.string.element_call_camera_effect_gallery_full_android, effects.savedPhotoLimit))
+                            if (!editing) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            enabled = !isBusy && !galleryIsFull,
+                                            onClick = { pickPhoto(save = true) },
+                                            modifier = Modifier.weight(1f),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = ElementCallTheme.colors.bgActionPrimaryRest,
+                                                contentColor = ElementCallTheme.colors.iconOnSolidPrimary,
+                                            ),
+                                        ) {
+                                            Text(stringResource(R.string.element_call_camera_effect_gallery_add_android), textAlign = TextAlign.Center)
+                                        }
+                                        TextButton(enabled = !isBusy, onClick = { pickPhoto(save = false) }, modifier = Modifier.weight(1f)) {
+                                            Text(stringResource(R.string.element_call_camera_effect_choose_photo_android), textAlign = TextAlign.Center)
+                                        }
+                                    }
+                                }
                             }
-                            TextButton(enabled = !isBusy, onClick = { pickPhoto(save = false) }) {
-                                Text(stringResource(R.string.element_call_camera_effect_choose_photo_android))
+                            if (galleryIsFull && !editing) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Text(stringResource(R.string.element_call_camera_effect_gallery_full_android, effects.savedPhotoLimit))
+                                }
                             }
                             if (gallery.isNotEmpty()) {
-                                Text(stringResource(R.string.element_call_camera_effect_gallery_title_android))
-                                SavedCameraBackgrounds(gallery, state.savedPhotoId, enabled = !isBusy) { background, remove ->
-                                    isBusy = true
-                                    error = null
-                                    scope.launch {
-                                        try {
-                                            val succeeded = if (remove) {
-                                                effects.removeSavedPhoto(background.id)
-                                            } else {
-                                                effects.selectSavedPhoto(background.id)
-                                            }
-                                            if (remove) galleryRevision++
-                                            if (!succeeded) error = R.string.element_call_camera_effect_gallery_action_failed_android
-                                        } finally {
-                                            isBusy = false
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = stringResource(R.string.element_call_camera_effect_gallery_title_android),
+                                            modifier = Modifier.weight(1f),
+                                            style = ElementCallTheme.typography.bodyMdMedium,
+                                        )
+                                        Text("${gallery.size}/${effects.savedPhotoLimit}", style = ElementCallTheme.typography.bodySmRegular)
+                                        TextButton(enabled = !isBusy, onClick = { editing = !editing }) {
+                                            Text(
+                                                stringResource(
+                                                    if (editing) R.string.element_call_gallery_done_android else R.string.element_call_gallery_edit_android
+                                                )
+                                            )
                                         }
+                                    }
+                                }
+                                itemsIndexed(gallery, key = { _, photo -> photo.id }) { index, photo ->
+                                    SavedBackground(photo, index, state.savedPhotoId == photo.id, editing, !isBusy) {
+                                        if (editing) pendingRemoval = photo else applyPhoto(photo, remove = false)
                                     }
                                 }
                             }
@@ -273,8 +349,8 @@ private fun CameraEffectChoices(
     onSelect: (MatrixRtcCameraEffect) -> Unit,
 ) {
     val assets = LocalContext.current.assets
-    LazyRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(effects.choices, key = { it.name }) { effect ->
+    Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        effects.choices.forEach { effect ->
             val assetPath = effects.previewAssetPath(effect)
             val thumbnail by produceState<ImageBitmap?>(null, assetPath, assets) {
                 if (assetPath != null) {
@@ -294,6 +370,7 @@ private fun CameraEffectChoices(
                 isSelected = effect == selected,
                 enabled = enabled,
                 onSelect = { onSelect(effect) },
+                modifier = Modifier.weight(1f),
                 placeholder = {
                     if (effect == MatrixRtcCameraEffect.NONE) {
                         Icon(ElementCallTheme.icons.close, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -310,29 +387,25 @@ private fun CameraEffectChoices(
 }
 
 @Composable
-private fun SavedCameraBackgrounds(
-    photos: List<MatrixRtcCameraBackground>,
-    selectedPhotoId: String?,
+private fun SavedBackground(
+    photo: MatrixRtcCameraBackground,
+    index: Int,
+    selected: Boolean,
+    editing: Boolean,
     enabled: Boolean,
-    onAction: (MatrixRtcCameraBackground, remove: Boolean) -> Unit,
+    onClick: () -> Unit,
 ) {
-    LazyRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        itemsIndexed(photos, key = { _, photo -> photo.id }) { index, photo ->
-            val thumbnail by produceState<ImageBitmap?>(null, photo.previewPath) {
-                value = withContext(Dispatchers.IO) {
-                    val options = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    BitmapFactory.decodeFile(photo.previewPath, options)?.asImageBitmap()
-                }
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                val label = stringResource(R.string.element_call_camera_effect_gallery_photo_android, index + 1)
-                BackgroundOption(label, thumbnail, photo.id == selectedPhotoId, enabled, onSelect = { onAction(photo, false) })
-                TextButton(enabled = enabled, onClick = { onAction(photo, true) }) {
-                    Text(stringResource(R.string.element_call_camera_effect_gallery_remove_android, index + 1))
-                }
-            }
+    val thumbnail by produceState<ImageBitmap?>(null, photo.previewPath) {
+        value = withContext(Dispatchers.IO) {
+            val options = BitmapFactory.Options().apply { inSampleSize = 4 }
+            BitmapFactory.decodeFile(photo.previewPath, options)?.asImageBitmap()
         }
     }
+    val label = stringResource(
+        if (editing) R.string.element_call_camera_effect_gallery_remove_android else R.string.element_call_camera_effect_gallery_photo_android,
+        index + 1,
+    )
+    BackgroundOption(label, thumbnail, selected, enabled, onClick, showLabel = false, editing = editing)
 }
 
 @Composable
@@ -342,18 +415,23 @@ private fun BackgroundOption(
     isSelected: Boolean,
     enabled: Boolean,
     onSelect: () -> Unit,
+    modifier: Modifier = Modifier,
+    showLabel: Boolean = true,
+    editing: Boolean = false,
     placeholder: @Composable () -> Unit = {},
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(14.dp)
     Column(
-        modifier = Modifier.width(88.dp).clip(shape).selectable(selected = isSelected, enabled = enabled, role = Role.RadioButton, onClick = onSelect),
+        modifier = modifier.clip(shape)
+            .then(if (showLabel) Modifier else Modifier.semantics { contentDescription = label })
+            .selectable(selected = isSelected, enabled = enabled, role = if (editing) Role.Button else Role.RadioButton, onClick = onSelect),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(
-            Modifier.fillMaxWidth().height(54.dp).clip(shape)
+            Modifier.fillMaxWidth().height(if (showLabel) 58.dp else 82.dp).clip(shape)
                 .background(ElementCallTheme.colors.bgCanvas)
-                .border(1.dp, ElementCallTheme.colors.borderThumbnail, shape),
+                .border(if (isSelected) 2.dp else 1.dp, if (isSelected) ElementCallTheme.colors.iconAccent else ElementCallTheme.colors.borderThumbnail, shape),
             contentAlignment = Alignment.Center,
         ) {
             if (thumbnail != null) {
@@ -361,16 +439,17 @@ private fun BackgroundOption(
             } else {
                 placeholder()
             }
-            if (isSelected) {
+            if (editing || isSelected) {
                 Icon(
-                    imageVector = ElementCallTheme.icons.selected,
+                    imageVector = if (editing) ElementCallTheme.icons.close else ElementCallTheme.icons.selected,
                     contentDescription = null,
+                    tint = if (editing) ElementCallTheme.colors.iconCritical else ElementCallTheme.colors.iconAccent,
                     modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
                         .background(ElementCallTheme.colors.bgCanvas, RoundedCornerShape(20.dp)).padding(4.dp).size(16.dp),
                 )
             }
         }
-        Text(label, textAlign = TextAlign.Center, style = ElementCallTheme.typography.bodyXsRegular)
+        if (showLabel) Text(label, textAlign = TextAlign.Center, style = ElementCallTheme.typography.bodyXsRegular)
     }
 }
 

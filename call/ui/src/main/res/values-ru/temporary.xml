@@ -6,6 +6,8 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_output_active_android">Сейчас используется</string>
+    <string name="element_call_duration_android">Длительность: %1$s</string>
     <string name="element_call_camera_effects_android">Видеоэффекты</string>
     <string name="element_call_a11y_swap_camera_tiles_android">Поменять местами большое и маленькое видео</string>
     <string name="element_call_camera_effect_none_android">Без эффекта</string>
@@ -14,11 +16,17 @@
     <string name="element_call_camera_effect_glow_android">Фон «Сияние»</string>
     <string name="element_call_return_to_voice_android">Перейти на голосовой вызов</string>
     <string name="element_call_screen_share_failed_android">Не удалось начать демонстрацию экрана. Попробуйте ещё раз.</string>
-    <string name="element_call_camera_effect_choose_photo_android">Использовать один раз без сохранения</string>
+    <string name="element_call_camera_effect_choose_photo_android">Без сохранения</string>
+    <string name="element_call_gallery_edit_android">Изменить</string>
+    <string name="element_call_gallery_done_android">Готово</string>
+    <string name="element_call_gallery_remove_android">Удалить</string>
+    <string name="element_call_gallery_remove_title_android">Удалить фон?</string>
+    <string name="element_call_gallery_remove_description_android">Исходное фото останется на устройстве.</string>
+    <string name="element_call_gallery_remove_active_android">Вместо этого фона включится размытие. Исходное фото останется на устройстве.</string>
     <string name="element_call_camera_effect_photo_android">Фото на фоне</string>
     <string name="element_call_camera_effect_photo_picker_unavailable_android">Нет приложения для выбора фотографий.</string>
-    <string name="element_call_camera_effect_gallery_title_android">Сохранённые фоны</string>
-    <string name="element_call_camera_effect_gallery_add_android">Добавить фото в фоны и применить</string>
+    <string name="element_call_camera_effect_gallery_title_android">Мои фоны</string>
+    <string name="element_call_camera_effect_gallery_add_android">Сохранить и применить</string>
     <string name="element_call_camera_effect_gallery_full_android">Лимит сохранённых фонов: %1$d. Удалите один из них, чтобы добавить новый.</string>
     <string name="element_call_camera_effect_gallery_photo_android">Использовать сохранённый фон № %1$d</string>
     <string name="element_call_camera_effect_gallery_remove_android">Удалить сохранённый фон № %1$d</string>

@@ -8,6 +8,7 @@
 package io.element.android.call.ui
 
 import com.google.common.truth.Truth.assertThat
+import io.element.android.call.api.ElementCallConnection
 import io.element.android.call.api.rtc.MatrixRtcStreamKind
 import io.element.android.call.api.rtc.id.UserId
 import org.junit.Test
@@ -25,6 +26,17 @@ class CallTileBackdropTest {
     )
 
     @Test
+    fun `only a connected Native Plus group moves the count into visible chrome`() {
+        val state = anElementCallScreenState(memberCount = 3).copy(isNativePlusEnabled = true, isStageChromeVisible = true)
+        assertThat(state.showsGroupCountInTitle).isTrue()
+        assertThat(state.copy(isDm = true).showsGroupCountInTitle).isFalse()
+        assertThat(state.copy(isNativePlusEnabled = false).showsGroupCountInTitle).isFalse()
+        assertThat(state.copy(connection = ElementCallConnection.Joining).showsGroupCountInTitle).isFalse()
+        assertThat(state.copy(isLeavingForPictureInPicture = true).showsGroupCountInTitle).isFalse()
+        assertThat(state.copy(isStageChromeVisible = false).showsGroupCountInTitle).isFalse()
+    }
+
+    @Test
     fun `it keeps the original tile when disabled even while ringing`() {
         assertThat(tile.backdropLevel(false, 1f)).isNull()
         assertThat(tile.copy(ring = CallRing.CALLING).backdropLevel(false, 1f)).isNull()
@@ -34,6 +46,13 @@ class CallTileBackdropTest {
     fun `it leaves shares and failed calls undecorated`() {
         assertThat(tile.copy(streamKind = MatrixRtcStreamKind.SCREEN_SHARE).backdropLevel(true, 1f)).isNull()
         assertThat(tile.copy(ring = CallRing.NOT_SENT).backdropLevel(true, 1f)).isNull()
+    }
+
+    @Test
+    fun `small fluctuations do not restart the voice animation`() {
+        assertThat((0..50).map { (it / 1000f).voiceIntensity() }.distinct()).containsExactly(0f)
+        assertThat(0.51f.voiceIntensity()).isEqualTo(0.54f.voiceIntensity())
+        assertThat(1f.voiceIntensity()).isEqualTo(1f)
     }
 
     @Test
