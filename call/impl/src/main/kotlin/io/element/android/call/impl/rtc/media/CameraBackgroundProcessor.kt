@@ -29,6 +29,7 @@ internal class CameraBackgroundProcessor(
     private val assets: CameraEffectAssets,
 ) : AutoCloseable {
     private val segmenter = CameraSelfieSegmenter(context)
+    private val sampler = CameraPixelSampler()
     private val edges = CameraMaskFilter()
     private var cachedBackground: Background? = null
 
@@ -36,34 +37,18 @@ internal class CameraBackgroundProcessor(
         val turns = frame.rotation == 90 || frame.rotation == 270
         val uprightWidth = if (turns) frame.height else frame.width
         val uprightHeight = if (turns) frame.width else frame.height
-        val raw = segmenter.segment(cameraPixels(frame, ANALYSIS_SIZE, ANALYSIS_SIZE)) ?: return false
+        val raw = segmenter.segment(sampler.sample(frame, ANALYSIS_SIZE, ANALYSIS_SIZE)) ?: return false
         val mask = edges.refine(raw, frame.rotation, frame.timestampUs)
         if (effect == MatrixRtcCameraEffect.BLUR) {
             val longest = max(uprightWidth, uprightHeight)
             val width = (ANALYSIS_SIZE * uprightWidth / longest).coerceAtLeast(1)
             val height = (ANALYSIS_SIZE * uprightHeight / longest).coerceAtLeast(1)
-            val blurred = blurredBackground(cameraPixels(frame, width, height), width, height)
+            val blurred = blurredBackground(sampler.sample(frame, width, height), width, height)
             return composite(frame, mask, blurred, width, height)
         }
         // Scale the photo once per selection and orientation, independently of the segmentation grid.
         val background = backgroundImage(effect, photo, uprightWidth, uprightHeight)
         return composite(frame, mask, background, uprightWidth, uprightHeight)
-    }
-
-    private fun cameraPixels(frame: PackedVideoFrame, width: Int, height: Int): IntArray {
-        val inverseRotation = (360 - frame.rotation) % 360
-        val chromaWidth = I420Buffers.chromaWidth(frame.width)
-        return IntArray(width * height) { index ->
-            val source = rotatedIndex(index % width, index / width, width, height, frame.width, frame.height, inverseRotation)
-            val chroma = (source / frame.width / 2) * chromaWidth + (source % frame.width / 2)
-            val y = ((frame.y[source].toInt() and 255) - 16).coerceAtLeast(0)
-            val u = (frame.u[chroma].toInt() and 255) - 128
-            val v = (frame.v[chroma].toInt() and 255) - 128
-            val r = ((298 * y + 409 * v + 128) shr 8).coerceIn(0, 255)
-            val g = ((298 * y - 100 * u - 208 * v + 128) shr 8).coerceIn(0, 255)
-            val b = ((298 * y + 516 * u + 128) shr 8).coerceIn(0, 255)
-            (255 shl 24) or (r shl 16) or (g shl 8) or b
-        }
     }
 
     private fun blurredBackground(input: IntArray, width: Int, height: Int): IntArray {
@@ -94,7 +79,7 @@ internal class CameraBackgroundProcessor(
         val small = Bitmap.createBitmap(cells, smallWidth, smallHeight, Bitmap.Config.ARGB_8888)
         val soft = Bitmap.createScaledBitmap(small, width, height, true)
         return try {
-            IntArray(width * height).also { soft.getPixels(it, 0, width, 0, 0, width, height) }
+            input.also { soft.getPixels(it, 0, width, 0, 0, width, height) }
         } finally {
             if (soft !== small) soft.recycle()
             small.recycle()
@@ -269,6 +254,47 @@ private fun ByteArray.interpolate(index: Int, dx: Int, dy: Int, wx: Int, wy: Int
     val top = center * 256 + (right - center) * wx
     val bottom = below * 256 + (diagonal - below) * wx
     return opacity[(top * 256 + (bottom - top) * wy + 32768) shr 16]
+}
+
+/** Worker-local scratch. Both segmentation and blur finish reading before the next sample. */
+internal class CameraPixelSampler {
+    private val pixels = IntArray(CameraSelfieSegmenter.SIZE * CameraSelfieSegmenter.SIZE)
+    private val lumaX = IntArray(CameraSelfieSegmenter.SIZE)
+    private val chromaX = IntArray(CameraSelfieSegmenter.SIZE)
+
+    /** Only the first [width] × [height] pixels are valid, until the next call. */
+    fun sample(frame: PackedVideoFrame, width: Int, height: Int): IntArray {
+        require(width in 1..CameraSelfieSegmenter.SIZE && height in 1..CameraSelfieSegmenter.SIZE)
+        val inverse = (360 - frame.rotation) % 360
+        val stride = I420Buffers.chromaWidth(frame.width)
+        fun source(x: Int, y: Int) = rotatedIndex(x, y, width, height, frame.width, frame.height, inverse)
+        fun chroma(i: Int) = (i / frame.width / 2) * stride + i % frame.width / 2
+
+        // A quarter turn still maps each axis independently, even on odd-sized I420 planes.
+        val origin = source(0, 0)
+        val chromaOrigin = chroma(origin)
+        for (x in 0 until width) {
+            val i = source(x, 0)
+            lumaX[x] = i - origin
+            chromaX[x] = chroma(i) - chromaOrigin
+        }
+        var out = 0
+        for (row in 0 until height) {
+            val base = source(0, row)
+            val uv = chroma(base)
+            for (x in 0 until width) {
+                val index = uv + chromaX[x]
+                val y = ((frame.y[base + lumaX[x]].toInt() and 255) - 16).coerceAtLeast(0)
+                val u = (frame.u[index].toInt() and 255) - 128
+                val v = (frame.v[index].toInt() and 255) - 128
+                val r = ((298 * y + 409 * v + 128) shr 8).coerceIn(0, 255)
+                val g = ((298 * y - 100 * u - 208 * v + 128) shr 8).coerceIn(0, 255)
+                val b = ((298 * y + 516 * u + 128) shr 8).coerceIn(0, 255)
+                pixels[out++] = (255 shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        return pixels
+    }
 }
 
 /** Sample at pixel centres in both directions so the model and the full-size image stay aligned. */

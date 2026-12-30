@@ -14,6 +14,36 @@ import java.nio.ByteOrder
 
 class CameraBackgroundProcessorTest {
     @Test
+    fun `sampling rotates both luma and chroma on odd frames and reuses the worker buffer`() {
+        val sampler = CameraPixelSampler()
+        val frame = frame(5, 3).also {
+            it.y.indices.forEach { index -> it.y[index] = (60 + index * 6).toByte() }
+            it.u.indices.forEach { index -> it.u[index] = (80 + index * 12).toByte() }
+            it.v.indices.forEach { index -> it.v[index] = (150 - index * 8).toByte() }
+        }
+        val buffer = sampler.sample(frame, 5, 3)
+        val original = buffer.copyOf(15)
+        for (rotation in listOf(90, 180, 270, 0)) {
+            val sideways = rotation == 90 || rotation == 270
+            val width = if (sideways) 3 else 5
+            val height = if (sideways) 5 else 3
+            val pixels = sampler.sample(frame.copy(rotation = rotation), width, height)
+            assertThat(pixels).isSameInstanceAs(buffer)
+            for (y in 0 until 3) {
+                for (x in 0 until 5) {
+                    val target = when (rotation) {
+                        90 -> x * 3 + 2 - y
+                        180 -> (2 - y) * 5 + 4 - x
+                        270 -> (4 - x) * 3 + y
+                        else -> y * 5 + x
+                    }
+                    assertThat(pixels[target]).isEqualTo(original[y * 5 + x])
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a diagonal silhouette has no one pixel jumps after scaling or rotating`() {
         val values = FloatArray(64 * 64) { if (it % 64 > 16f + it / 64 * 0.37f) 1f else 0f }
         for (rotation in listOf(0, 90, 180, 270)) {
