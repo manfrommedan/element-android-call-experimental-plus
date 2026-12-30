@@ -60,14 +60,16 @@ internal interface ElementCallPlatform {
      * practice - so this is called again rather than only once.
      *
      * @param isProjecting whether to claim the `mediaProjection` service type as well. From Android
-     * 14 the service must already be running with that type when the projection is claimed, so this
-     * has to be called - and have returned - before the screen capture starts. Passed explicitly
+     * 14 the service must already be running with that type when the projection is claimed, so use
+     * [awaitProjectionService] for the initial upgrade, not this asynchronous refresh. Passed explicitly
      * rather than derived from a permission because there is no permission to derive it from: the
      * grant is a one-shot token from a system dialog, not something [android.content.Context] can be
      * asked about. It is also dropped again when sharing stops, so the system's screen-recording
      * indicator does not outlive the share.
      */
     fun startForegroundService(isProjecting: Boolean = false)
+
+    suspend fun awaitProjectionService(attemptId: String): Boolean
 
     fun stopForegroundService()
 
@@ -95,6 +97,8 @@ internal class DefaultElementCallPlatform(
     override fun currentTimeMs(): Long = System.currentTimeMillis()
 
     override fun startForegroundService(isProjecting: Boolean) = ElementCallForegroundService.start(context, isProjecting)
+
+    override suspend fun awaitProjectionService(attemptId: String): Boolean = ElementCallForegroundService.awaitProjection(context, attemptId)
 
     override fun stopForegroundService() = ElementCallForegroundService.stop(context)
 

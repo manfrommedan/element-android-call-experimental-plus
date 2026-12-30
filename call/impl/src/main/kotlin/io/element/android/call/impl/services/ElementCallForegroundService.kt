@@ -18,7 +18,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
+import android.os.ResultReceiver
 import android.os.SystemClock
 import android.text.SpannableString
 import android.text.Spanned
@@ -29,6 +31,7 @@ import androidx.core.app.PendingIntentCompat
 import androidx.core.app.Person
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.core.content.getSystemService
 import io.element.android.call.api.ElementCallConnection
 import io.element.android.call.api.ElementCallNotificationConfig
@@ -36,6 +39,7 @@ import io.element.android.call.api.ElementCallSnapshot
 import io.element.android.call.impl.ElementCallStackRegistry
 import io.element.android.call.impl.R
 import io.element.android.call.impl.receivers.ElementCallActionIntents
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,7 +79,9 @@ class ElementCallForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val ack = intent?.let { IntentCompat.getParcelableExtra(it, EXTRA_PROJECTION_ACK, ResultReceiver::class.java) }
         val stack = ElementCallStackRegistry.active() ?: run {
+            ack?.send(PROJECTION_REFUSED, null)
             // The system restarted a sticky service after the process died and the host has not
             // rebuilt a stack yet: there is no call to keep alive.
             Timber.w("ElementCall: foreground service started with no stack alive, stopping")
@@ -83,6 +89,10 @@ class ElementCallForegroundService : Service() {
             return START_NOT_STICKY
         }
         val config = stack.options.notification
+        if (ack != null && intent.getStringExtra(EXTRA_ATTEMPT) != stack.controller.state.value?.attemptId) {
+            ack.send(PROJECTION_REFUSED, null)
+            return START_NOT_STICKY
+        }
         val isProjecting = intent?.getBooleanExtra(EXTRA_IS_PROJECTING, false) == true
         createNotificationChannel(config)
         val content = stack.controller.state.value.notificationContent()
@@ -96,12 +106,15 @@ class ElementCallForegroundService : Service() {
                 grantedServiceTypes(this, isProjecting),
             )
             followCall(stack.controller.state, config)
+            ack?.send(PROJECTION_READY, null)
             START_STICKY
         } catch (throwable: Throwable) {
+            ack?.send(PROJECTION_REFUSED, null)
             // Most likely the microphone permission was revoked mid-call, which makes a microphone
             // foreground service illegal to start.
             Timber.w(throwable, "ElementCall: cannot start foreground service")
-            stopSelf()
+            // A refused upgrade must not tear down the microphone service for the ongoing call.
+            if (ack == null) stopSelf()
             START_NOT_STICKY
         }
     }
@@ -229,6 +242,10 @@ class ElementCallForegroundService : Service() {
 
     companion object {
         private const val EXTRA_IS_PROJECTING = "is_projecting"
+        private const val EXTRA_PROJECTION_ACK = "projection_ack"
+        private const val EXTRA_ATTEMPT = "attempt"
+        private const val PROJECTION_READY = 1
+        private const val PROJECTION_REFUSED = 0
         private const val RETURN_REQUEST_CODE = 2
 
         private fun isGranted(context: Context, permission: String) =
@@ -256,14 +273,31 @@ class ElementCallForegroundService : Service() {
         }
 
         fun start(context: Context, isProjecting: Boolean = false) {
+            start(context, isProjecting, null, null)
+        }
+
+        internal suspend fun awaitProjection(context: Context, attemptId: String): Boolean {
+            val ready = CompletableDeferred<Boolean>()
+            val receiver = object : ResultReceiver(null) {
+                override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+                    ready.complete(resultCode == PROJECTION_READY)
+                }
+            }
+            start(context, true, attemptId, receiver)
+            return ready.await()
+        }
+
+        private fun start(context: Context, isProjecting: Boolean, attemptId: String?, ack: ResultReceiver?) {
             // Starting a microphone foreground service without the permission throws, so bail out
             // early and let the call run only while the Activity is in the foreground.
             if (!isGranted(context, Manifest.permission.RECORD_AUDIO)) {
+                ack?.send(PROJECTION_REFUSED, null)
                 Timber.w("ElementCall: not starting foreground service, no microphone permission")
                 return
             }
             val intent = Intent(context, ElementCallForegroundService::class.java)
                 .putExtra(EXTRA_IS_PROJECTING, isProjecting)
+            if (ack != null) intent.putExtra(EXTRA_PROJECTION_ACK, ack).putExtra(EXTRA_ATTEMPT, attemptId)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {

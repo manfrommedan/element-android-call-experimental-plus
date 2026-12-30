@@ -76,6 +76,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -99,12 +100,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 import kotlin.time.Duration
@@ -385,13 +388,21 @@ internal class DefaultElementCallController(
     @Volatile
     private var isCallScreenVisible = false
 
+    // Audio and the service can outlive a snapshot while its end sound plays. Only the latest
+    // teardown may release them, including when a redial ends before microphone permission.
+    private var pendingAudioRelease: String? = null
     private var hasRequestedAudioFocus = false
+    private var hasStartedAudioDevices = false
+    private var hasStartedForegroundService = false
 
     /** Whether another call, ringing or answered, holds the phone's audio: the lobby's camera stops for it (045 R48). */
     @Volatile
     private var isAnotherCallHoldingAudio = false
-    private var hasStartedAudioDevices = false
-    private var hasStartedForegroundService = false
+
+    // The requested service types must survive a camera permission refresh even during the upgrade.
+    private var projectionRequested = false
+    private val projectionCommands = Mutex()
+    private var projectionStart: Job? = null
 
     /** Whether the host was told [ElementCallLifecycleListener.onCallStarted]: a lobby closed without Join was not (045 R46). */
     private var hasReportedCallStarted = false
@@ -424,6 +435,7 @@ internal class DefaultElementCallController(
                 isFromLobby = showsLobby
                 _state.value = ElementCallSnapshot(
                     callData = callData,
+                    attemptId = UUID.randomUUID().toString(),
                     connection = if (showsLobby) {
                         ElementCallConnection.Lobby(
                             memberCount = null,
@@ -434,14 +446,15 @@ internal class DefaultElementCallController(
                     },
                     isDm = callData.isDm,
                     ownUserId = ownUserId,
-                    isScreenShareAvailable = options.isScreenSharingEnabled,
+                    isScreenShareAvailable = options.isScreenSharingEnabled || (callData.isNativePlusEnabled && callData.enableScreenSharing),
                     // Off until the core has settled the intent, never the host's guess (045 R59, C24). From then on this
                     // is the camera's desired state, and the tap that changes it is what the call joins on.
                     isCameraEnabled = false,
                     isCameraSwitchAvailable = platform.isCameraSwitchAvailable(),
                 )
                 joinsWithCamera = false
-                isCameraChosenByUser = false
+                // Treat a camera-off answer exactly like an explicit off tap before joining.
+                isCameraChosenByUser = callData.startVideoMuted
                 isUpFrontCameraAnswerPending = false
                 // Started here rather than after joining, because the bar is on screen from this
                 // moment and a call labelled with a room id would be worse than one labelled late.
@@ -470,9 +483,18 @@ internal class DefaultElementCallController(
         lifecycleListener.onCallStarted(callData)
     }
 
+    private fun startCallAudio() {
+        hasStartedForegroundService = true
+        platform.startForegroundService()
+        if (!hasRequestedAudioFocus) {
+            hasRequestedAudioFocus = true
+            audioFocus.requestAudioFocus {}
+        }
+    }
+
     /** The outputs, listed and routed, into the snapshot until the call ends. */
     private fun startAudioDevices(preferLoudspeaker: Boolean, nativePlus: Boolean) {
-        if (hasStartedAudioDevices) return
+        if (audioDevicesJob != null) return
         hasStartedAudioDevices = true
         audioDeviceController.start(preferLoudspeaker = preferLoudspeaker, nativePlus = nativePlus)
         // Observed rather than echoed back from selectAudioDevice, because the route also changes
@@ -644,11 +666,7 @@ internal class DefaultElementCallController(
                 reportCallStarted(callData)
                 val attempt = ElementCallAnalyticsReporter(analytics, platform::elapsedRealtimeMs, undecidedCallKind = { callKindOf(callData.isDm) })
                 reporter = attempt
-                hasStartedForegroundService = true
-                platform.startForegroundService()
-                // The audio is taken at the tap, as the skipped path takes it at the grant (R45).
-                hasRequestedAudioFocus = true
-                audioFocus.requestAudioFocus {}
+                startCallAudio()
                 callJob = scope.launch {
                     launch { followInterruptions() }
                     runCall(callData, attempt)
@@ -734,10 +752,7 @@ internal class DefaultElementCallController(
 
                 // Both must be in place before capture starts: the service so the microphone survives
                 // backgrounding, the audio focus so other apps duck.
-                hasStartedForegroundService = true
-                platform.startForegroundService()
-                hasRequestedAudioFocus = true
-                audioFocus.requestAudioFocus {}
+                startCallAudio()
 
                 // Read under the lock: endCall clears the field, and the launched body may run after it has.
                 val attempt = checkNotNull(reporter)
@@ -774,7 +789,7 @@ internal class DefaultElementCallController(
             // microphone, and this is what lets it add the camera type it could not claim before.
             // Without it, capture stops the moment the call is backgrounded.
             hasStartedForegroundService = true
-            platform.startForegroundService()
+            platform.startForegroundService(isProjecting = projectionRequested)
             // Turned on as soon as it is granted: once a call is running, the only way to reach this
             // is having just tapped the camera button, and making the user tap it again would be an
             // odd reward for saying yes.
@@ -784,7 +799,9 @@ internal class DefaultElementCallController(
             // start a camera nobody reached for - so what the call joins with is recorded by the
             // button, in setCameraEnabled, and nowhere else. The up-front answer can also land once
             // the call is running, and then it starts the camera only if the call joins with it.
-            if (isUpFrontAnswer && !joinsWithCamera) return@launch
+            // A permission callback is not consent to publish a camera-off answer. The camera
+            // button explicitly calls setCameraEnabled(true) after a successful permission request.
+            if (_state.value?.callData?.startVideoMuted == true || (isUpFrontAnswer && !joinsWithCamera)) return@launch
             call?.setCameraEnabled(true)
         }
     }
@@ -937,22 +954,50 @@ internal class DefaultElementCallController(
      * manifest half would hit that same `SecurityException`. Stopping is always allowed.
      */
     override fun setScreenShareEnabled(token: MatrixRtcScreenCaptureToken?) {
+        val attemptId = _state.value?.attemptId ?: return
         scope.launch {
-            val currentCall = call ?: return@launch
-            if (token != null) {
-                if (!options.isScreenSharingEnabled) {
-                    Timber.w("ElementCall: screen sharing is not enabled in the options, ignoring the share request")
+            // A new grant must wait for stop to finish, but stop must be able to cancel a pending upgrade.
+            val currentCall = projectionCommands.withLock {
+                val session = mutex.withLock {
+                    if (_state.value?.attemptId != attemptId) return@launch
+                    call ?: return@launch
+                }
+                if (token == null) {
+                    mutex.withLock { if (call === session) projectionStart else null }?.cancelAndJoin()
+                    if (call !== session) return@launch
+                    session.setScreenShareEnabled(enabled = false)
+                    releaseProjectionType(session)
                     return@launch
                 }
-                platform.startForegroundService(isProjecting = true)
-                currentCall.setScreenShareEnabled(enabled = true, token = token)
-            } else {
-                currentCall.setScreenShareEnabled(enabled = false)
-                // Back to microphone and camera only, so the system stops saying the screen is being
-                // recorded the moment it stops being recorded.
-                platform.startForegroundService(isProjecting = false)
+                mutex.withLock {
+                    if (call !== session || _state.value?.isScreenShareAvailable != true || projectionRequested) return@launch
+                    projectionRequested = true
+                    projectionStart = coroutineContext.job
+                }
+                session
+            }
+            var started = false
+            try {
+                val ready = runCatchingExceptions {
+                    withTimeoutOrNull(PROJECTION_SERVICE_TIMEOUT) { platform.awaitProjectionService(attemptId) }
+                }.getOrNull()
+                if (ready == true && call === currentCall) {
+                    started = currentCall.setScreenShareEnabled(enabled = true, token = token).isSuccess
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    mutex.withLock { if (call === currentCall) projectionStart = null }
+                    if (!started) releaseProjectionType(currentCall)
+                }
             }
         }
+    }
+
+    private suspend fun releaseProjectionType(session: MatrixRtcMediaSession) = mutex.withLock {
+        if (call !== session || !projectionRequested) return@withLock
+        projectionRequested = false
+        updateState { it.copy(isScreenSharing = false) }
+        releaseResource("projection service type") { platform.startForegroundService(isProjecting = false) }
     }
 
     /**
@@ -984,7 +1029,8 @@ internal class DefaultElementCallController(
     }
 
     override fun hangUp() {
-        scope.launch { endCall(leave = true) }
+        val attemptId = _state.value?.attemptId
+        scope.launch { endCall(leave = true, expectedAttemptId = attemptId) }
     }
 
     private suspend fun runCall(callData: ElementCallData, attempt: ElementCallAnalyticsReporter) {
@@ -1160,6 +1206,7 @@ internal class DefaultElementCallController(
      * over; a DM's ring and the end it brings included.
      */
     private fun CoroutineScope.observeStatus(rtcCall: MatrixRtcCall, attempt: ElementCallAnalyticsReporter): Job = launch(start = CoroutineStart.UNDISPATCHED) {
+        val attemptId = _state.value?.attemptId ?: return@launch
         val feedbackRenderer = soundEffectRenderer?.takeIf { _state.value?.callData?.hasDirectFeedback == true }
         val feedbackStatus = feedbackRenderer?.let { MutableStateFlow<MatrixRtcCallStatus>(MatrixRtcCallStatus.Connecting) }
         if (feedbackRenderer != null && feedbackStatus != null) {
@@ -1203,7 +1250,7 @@ internal class DefaultElementCallController(
                     // Torn down from a coroutine of its own, not this one: endCall cancels the job this
                     // collector runs in, and a coroutine cannot wait for its own death. Never left again:
                     // the core has already left, or is leaving, on every end it reports.
-                    scope.launch { endCall(leave = false) }
+                    scope.launch { endCall(leave = false, expectedAttemptId = attemptId) }
                 }
             }
         }
@@ -1257,7 +1304,15 @@ internal class DefaultElementCallController(
         // Observed rather than set when we ask, because the user can end a share from the system's
         // cast notification without the app being involved at all - so this flag has a source of
         // truth outside anything we called.
-        observe { call.isScreenSharing.collect { value -> updateState { it.copy(isScreenSharing = value) } } }
+        observe {
+            call.isScreenSharing.collect { value ->
+                projectionCommands.withLock {
+                    if (this@DefaultElementCallController.call !== call || value != call.isScreenSharing.value) return@withLock
+                    if (!value && _state.value?.isScreenSharing == true) releaseProjectionType(call)
+                    updateState { it.copy(isScreenSharing = value) }
+                }
+            }
+        }
         observe {
             call.events.collect { event ->
                 Timber.d("ElementCall: $event")
@@ -1342,19 +1397,17 @@ internal class DefaultElementCallController(
      * Safe to call twice and safe to call with no call running - both happen, because a call can end
      * from the far end and from the user's hang-up at the same moment.
      */
-    private suspend fun endCall(leave: Boolean) {
+    private suspend fun endCall(leave: Boolean, expectedAttemptId: String? = null) {
         val leavingRoom: MatrixRtcRoom?
         val leavingRtcCall: MatrixRtcCall?
         val leavingCall: MatrixRtcMediaSession?
         val endedCallData: ElementCallData?
         val endingSoundEffectRenderer: CallSoundEffectRenderer?
         val endingCamera: MatrixRtcLocalCamera?
-        val wasCallStartedReported: Boolean
-        val heldAudioFocus: Boolean
-        val startedAudioDevices: Boolean
-        val startedForegroundService: Boolean
+        val endingAttemptId: String?
         val wasConnectedDirectCall: Boolean
         mutex.withLock {
+            if (expectedAttemptId != null && _state.value?.attemptId != expectedAttemptId) return
             if (_state.value == null && callJob == null) return
             Timber.i("ElementCall: ending call (leave=$leave)")
             // First: nothing below may sound like people leaving.
@@ -1364,7 +1417,8 @@ internal class DefaultElementCallController(
             wasConnectedDirectCall = endedCallData?.hasDirectFeedback == true && _state.value?.connectedAtElapsedMs != null
             // Before any teardown (044 R13, C3). An end the core already reported has made these no-ops; one it has set but
             // the status observer has not reached yet is still the core's.
-            reporter?.callOver(coreEnd = (rtcCall?.status?.value as? MatrixRtcCallStatus.Ended)?.reason)
+            val reportedEnd = (rtcCall?.status?.value as? MatrixRtcCallStatus.Ended)?.reason
+            reporter?.callOver(coreEnd = reportedEnd)
             reporter = null
             callJob?.cancel()
             callJob = null
@@ -1380,15 +1434,12 @@ internal class DefaultElementCallController(
             camera = null
             attemptCamera.value = null
             isFromLobby = false
-            wasCallStartedReported = hasReportedCallStarted
-            hasReportedCallStarted = false
-            heldAudioFocus = hasRequestedAudioFocus
-            hasRequestedAudioFocus = false
+            endingAttemptId = _state.value?.attemptId
+            pendingAudioRelease = endingAttemptId
             isAnotherCallHoldingAudio = false
-            startedAudioDevices = hasStartedAudioDevices
-            hasStartedAudioDevices = false
-            startedForegroundService = hasStartedForegroundService
-            hasStartedForegroundService = false
+            projectionRequested = false
+            projectionStart?.cancel()
+            projectionStart = null
             // Before the call handle goes: the shared flows read through it, and a surviving
             // subscriber would otherwise be left collecting from a disconnected session.
             videoSharingScope?.cancel()
@@ -1412,9 +1463,16 @@ internal class DefaultElementCallController(
             _pictureInPictureSource.value = null
             _pictureInPictureEntry.value = null
             _state.value = null
+            // Serialize the host's end/start notifications, not the network leave or end sound.
+            if (hasReportedCallStarted) {
+                hasReportedCallStarted = false
+                releaseResource("call lifecycle") {
+                    lifecycleListener.onCallEnded(endedCallData, reportedEnd?.toEndReason() ?: ElementCallEndReason.LEFT)
+                }
+            }
         }
 
-        var coreEnd: MatrixRtcCallEnd? = null
+        val coreEnd: MatrixRtcCallEnd?
         try {
             releaseResource("camera") { endingCamera?.stop() }
             // Leave outside the mutex: another call must not wait on a network round trip.
@@ -1435,20 +1493,23 @@ internal class DefaultElementCallController(
             // Play to the end before releasing audio (030 R25), unless another call owns it.
             val endedNormally = coreEnd == MatrixRtcCallEnd.Left || coreEnd == MatrixRtcCallEnd.OthersLeft || coreEnd == null && leave
             val endSound = coreEnd?.endSound() ?: CallSoundEffect.DIRECT_CALL_ENDED.takeIf { wasConnectedDirectCall && endedNormally }
-            if (endSound != null && mutex.withLock { _state.value == null }) {
+            if (endSound != null && mutex.withLock { _state.value == null && pendingAudioRelease == endingAttemptId }) {
                 releaseResource("end sound") { endingSoundEffectRenderer?.playToEnd(endSound) }
             }
         } finally {
             withContext(NonCancellable) {
                 releaseResource("sound renderer") { endingSoundEffectRenderer?.release() }
                 mutex.withLock {
-                    if (_state.value == null) {
-                        if (startedAudioDevices) releaseResource("audio devices") { audioDeviceController.stop() }
-                        if (heldAudioFocus) releaseResource("audio focus") { audioFocus.releaseAudioFocus() }
-                        if (startedForegroundService) releaseResource("service") { platform.stopForegroundService() }
+                    if (_state.value == null && pendingAudioRelease == endingAttemptId) {
+                        pendingAudioRelease = null
+                        if (hasStartedAudioDevices) releaseResource("audio devices") { audioDeviceController.stop() }
+                        if (hasRequestedAudioFocus) releaseResource("audio focus") { audioFocus.releaseAudioFocus() }
+                        if (hasStartedForegroundService) releaseResource("service") { platform.stopForegroundService() }
+                        hasStartedAudioDevices = false
+                        hasRequestedAudioFocus = false
+                        hasStartedForegroundService = false
                     }
                 }
-                if (wasCallStartedReported) lifecycleListener.onCallEnded(endedCallData, coreEnd?.toEndReason() ?: ElementCallEndReason.LEFT)
             }
         }
     }
@@ -1459,6 +1520,7 @@ internal class DefaultElementCallController(
 
     internal companion object {
         const val HANGUP_REASON = "m.hangup"
+        val PROJECTION_SERVICE_TIMEOUT = 5.seconds
 
         /** How long a cause has to last before the interruptions list shows it, as on iOS. */
         val INTERRUPTION_HOLD = 2500.milliseconds

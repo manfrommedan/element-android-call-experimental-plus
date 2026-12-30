@@ -72,6 +72,37 @@ class CommunicationDeviceTest : RobolectricTest() {
     }
 
     @Test
+    fun `a queued route from the previous call cannot overwrite a new call`() {
+        platform.setAvailableCommunicationDevices(listOf(headset, speaker))
+        controller.start(preferLoudspeaker = false, nativePlus = true)
+        platform.callOnCommunicationDeviceChangedListeners(speaker)
+        controller.stop()
+        controller.start(preferLoudspeaker = false, nativePlus = true)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertThat(audio.communicationDevice).isEqualTo(headset)
+        assertThat(controller.selectedDevice.value?.id).isEqualTo(headset.id)
+    }
+
+    @Test
+    fun `a headset reconnect restores Bluetooth but unrelated additions preserve a manual speaker choice`() {
+        platform.setAvailableCommunicationDevices(listOf(headset, speaker))
+        controller.start(preferLoudspeaker = false, nativePlus = true)
+        platform.removeAvailableCommunicationDevice(headset, true)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertThat(audio.communicationDevice).isEqualTo(speaker)
+
+        platform.addAvailableCommunicationDevice(headset, true)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertThat(audio.communicationDevice).isEqualTo(headset)
+
+        controller.select(controller.devices.value.single { it.id == speaker.id })
+        platform.addAvailableCommunicationDevice(device(3, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE), true)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertThat(audio.communicationDevice).isEqualTo(speaker)
+    }
+
+    @Test
     fun `platform changes update the route but queued events cannot revive a stopped call`() {
         platform.setAvailableCommunicationDevices(listOf(headset, speaker))
         controller.start(preferLoudspeaker = false, nativePlus = true)

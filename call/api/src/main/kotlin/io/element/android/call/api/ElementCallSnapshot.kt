@@ -181,6 +181,8 @@ data class ElementCallSnapshot(
     val interruptions: ImmutableList<ElementCallInterruption> = persistentListOf(),
     /** Members the core has reported unable to decrypt for long enough that their tile says the keys are missing (034 Q8). */
     val membersMissingKeys: ImmutableSet<String> = persistentSetOf(),
+    /** Local identity for Android permission results. Stable across lobby, join and reconnection. */
+    val attemptId: String? = null,
 ) {
     /**
      * Whether anybody in the call is sending a picture - a camera or a screen, ours or theirs.

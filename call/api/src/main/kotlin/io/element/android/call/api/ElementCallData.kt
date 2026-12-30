@@ -35,6 +35,10 @@ data class ElementCallData(
     val skipsLobby: Boolean = false,
     /** Opt in for this attempt only, including its lobby. Never switch camera processing mid-call. */
     val isNativePlusEnabled: Boolean = false,
+    /** Join with the camera off, even when the room settles on video and permission is already granted. */
+    val startVideoMuted: Boolean = false,
+    /** Host declares the projection service type and opts in for this Native+ attempt only. */
+    val enableScreenSharing: Boolean = false,
 ) {
     /** Whether the call opens on the lobby (045 R1-R3, R5). */
     val showsLobby: Boolean get() = !isDm && !skipsLobby

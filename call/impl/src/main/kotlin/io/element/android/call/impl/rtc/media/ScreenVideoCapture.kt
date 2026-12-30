@@ -97,6 +97,8 @@ internal class ScreenVideoCapture(private val context: Context) {
         }.isSuccess
 
         if (!started) {
+            // startCapture may have obtained the projection before a later setup step failed.
+            runCatchingExceptions { screenCapturer.stopCapture() }
             runCatchingExceptions { screenCapturer.dispose() }
             helper.dispose()
             egl.release()

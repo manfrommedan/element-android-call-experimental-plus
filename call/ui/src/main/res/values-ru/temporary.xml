@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ~ Copyright (c) 2026 Element Creations Ltd.
+  ~
+  ~ SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial.
+  ~ Please see LICENSE files in the repository root for full details.
+  -->
+<resources>
+    <string name="element_call_camera_effects_android">Видеоэффекты</string>
+    <string name="element_call_a11y_swap_camera_tiles_android">Поменять местами большое и маленькое видео</string>
+    <string name="element_call_camera_effect_none_android">Без эффекта</string>
+    <string name="element_call_camera_effect_blur_android">Размыть фон</string>
+    <string name="element_call_camera_effect_arc_android">Фон «Дуга»</string>
+    <string name="element_call_camera_effect_glow_android">Фон «Сияние»</string>
+    <string name="element_call_camera_effect_choose_photo_android">Выбрать фото</string>
+    <string name="element_call_camera_effect_photo_android">Фото на фоне</string>
+    <string name="element_call_camera_effect_photo_picker_unavailable_android">Нет приложения для выбора фотографий.</string>
+    <string name="element_call_camera_effect_gallery_title_android">Сохранённые фоны</string>
+    <string name="element_call_camera_effect_gallery_add_android">Сохранить фото для следующих звонков</string>
+    <string name="element_call_camera_effect_gallery_full_android">Лимит сохранённых фонов: %1$d. Удалите один из них, чтобы добавить новый.</string>
+    <string name="element_call_camera_effect_gallery_photo_android">Использовать сохранённый фон № %1$d</string>
+    <string name="element_call_camera_effect_gallery_remove_android">Удалить сохранённый фон № %1$d</string>
+    <string name="element_call_camera_effect_gallery_save_failed_android">Не удалось сохранить фото. Выберите другое изображение или попробуйте ещё раз.</string>
+    <string name="element_call_camera_effect_gallery_action_failed_android">Не удалось изменить сохранённый фон. Попробуйте ещё раз.</string>
+    <string name="element_call_camera_effect_applying_android">Применение эффекта…</string>
+    <string name="element_call_camera_effect_unavailable_android">Эффект недоступен</string>
+    <string name="element_call_camera_effect_paused_android">Не удалось применить эффект. Передача видео приостановлена. Повторите попытку или отключите эффект.</string>
+</resources>

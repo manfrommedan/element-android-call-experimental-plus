@@ -761,6 +761,121 @@ class DefaultElementCallControllerTest {
     }
 
     @Test
+    fun `cancelling a redial before permission releases inherited audio and service exactly once`() = runTest {
+        val platform = FakeElementCallPlatform()
+        val devices = FakeCallAudioDeviceController()
+        val rtc = FakeMatrixRtcClient()
+        var releases = 0
+        val controller = createController(
+            rtcClient = rtc,
+            platform = platform,
+            audioDeviceController = devices,
+            audioFocus = FakeAudioFocus(requestAudioFocusResult = {}, releaseAudioFocusResult = { releases++ }),
+            roomIsDm = true,
+            nativePlus = true,
+        )
+        val request = requireNotNull(controller.state.value).callData
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        rtc.lastCall!!.status.value = MatrixRtcCallStatus.Connected(sinceMs = 0L, degraded = false)
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        platform.soundEffectRenderers.single().endSoundGate = gate
+        controller.hangUp()
+        runCurrent()
+        controller.startCall(request)
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertThat(controller.state.value?.connection).isEqualTo(ElementCallConnection.RequestingPermission)
+        controller.hangUp()
+        runCurrent()
+        assertThat(controller.state.value).isNull()
+        assertThat(devices.stopCount).isEqualTo(1)
+        assertThat(releases).isEqualTo(1)
+        assertThat(platform.stopForegroundServiceCount).isEqualTo(1)
+    }
+
+    @Test
+    fun `the first end sound cannot release audio while the second end sound is playing`() = runTest {
+        val platform = FakeElementCallPlatform()
+        val rtc = FakeMatrixRtcClient()
+        val devices = FakeCallAudioDeviceController()
+        val controller = createController(rtcClient = rtc, platform = platform, audioDeviceController = devices, roomIsDm = true)
+        val request = requireNotNull(controller.state.value).callData
+        val gates = List(2) { CompletableDeferred<Unit>() }
+        gates.forEachIndexed { index, gate ->
+            if (index > 0) {
+                controller.startCall(request)
+                runCurrent()
+            }
+            controller.setMicrophonePermissionGranted(true)
+            runCurrent()
+            val renderer = platform.soundEffectRenderers[index]
+            renderer.endSoundGate = gate
+            rtc.lastCall!!.status.value = MatrixRtcCallStatus.Ended(MatrixRtcCallEnd.Declined)
+            runCurrent()
+            assertThat(renderer.playedToEnd).containsExactly(CallSoundEffect.DECLINED)
+        }
+        gates.first().complete(Unit)
+        runCurrent()
+        assertThat(devices.stopCount).isEqualTo(0)
+        assertThat(platform.stopForegroundServiceCount).isEqualTo(0)
+        gates.last().complete(Unit)
+        runCurrent()
+        assertThat(devices.stopCount).isEqualTo(1)
+        assertThat(platform.stopForegroundServiceCount).isEqualTo(1)
+    }
+
+    @Test
+    fun `the host receives the first end before redial and no late end during the next call`() = runTest {
+        val listener = FakeElementCallLifecycleListener()
+        val platform = FakeElementCallPlatform()
+        val rtc = FakeMatrixRtcClient()
+        val devices = FakeCallAudioDeviceController()
+        var requests = 0
+        var releases = 0
+        val controller = createController(
+            rtcClient = rtc,
+            platform = platform,
+            audioDeviceController = devices,
+            audioFocus = FakeAudioFocus(requestAudioFocusResult = { requests++ }, releaseAudioFocusResult = { releases++ }),
+            lifecycleListener = listener,
+            roomIsDm = true,
+            nativePlus = true,
+        )
+        val request = requireNotNull(controller.state.value).callData
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        platform.soundEffectRenderers.single().endSoundGate = gate
+        rtc.lastCall!!.status.value = MatrixRtcCallStatus.Ended(MatrixRtcCallEnd.Declined)
+        runCurrent()
+        assertThat(listener.endReasons).containsExactly(ElementCallEndReason.DECLINED)
+        controller.startCall(request)
+        runCurrent()
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        rtc.lastCall!!.status.value = MatrixRtcCallStatus.Connected(sinceMs = 0L, degraded = false)
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertThat(listener.startedCalls).hasSize(2)
+        assertThat(listener.endReasons).containsExactly(ElementCallEndReason.DECLINED)
+        assertThat(controller.state.value?.connection).isEqualTo(ElementCallConnection.Connected)
+        assertThat(devices.stopCount).isEqualTo(0)
+        assertThat(platform.stopForegroundServiceCount).isEqualTo(0)
+        assertThat(requests).isEqualTo(1)
+        assertThat(releases).isEqualTo(0)
+        controller.hangUp()
+        runCurrent()
+        assertThat(listener.endReasons).containsExactly(ElementCallEndReason.DECLINED, ElementCallEndReason.LEFT).inOrder()
+        assertThat(devices.stopCount).isEqualTo(1)
+        assertThat(platform.stopForegroundServiceCount).isEqualTo(1)
+        assertThat(releases).isEqualTo(1)
+    }
+
+    @Test
     fun `a join and a leave play their sounds, a screen share plays nothing`() = runTest {
         val rtcClient = FakeMatrixRtcClient()
         val platform = FakeElementCallPlatform()
@@ -1212,6 +1327,54 @@ class DefaultElementCallControllerTest {
 
         assertThat(controller.state.value?.connection).isEqualTo(ElementCallConnection.Connected)
         assertThat(rtcClient.lastCall?.lastMediaSession?.cameraEnabledCalls).contains(true)
+    }
+
+    @Test
+    fun `redialling with Native Plus off then on resets camera effects and sharing per attempt`() = runTest {
+        val rtc = FakeMatrixRtcClient()
+        val controller = createController(rtcClient = rtc, nativePlus = true, enableScreenSharing = true)
+        val first = requireNotNull(controller.state.value)
+        for (enabled in listOf(false, true)) {
+            controller.hangUp()
+            runCurrent()
+            controller.startCall(first.callData.copy(isNativePlusEnabled = enabled))
+            runCurrent()
+            val next = requireNotNull(controller.state.value)
+            assertThat(next.attemptId).isNotEqualTo(first.attemptId)
+            assertThat(next.isScreenShareAvailable).isEqualTo(enabled)
+        }
+        assertThat(rtc.cameraEffectsRequests).containsExactly(true, false, true).inOrder()
+    }
+
+    @Test
+    fun `a camera-off video answer stays video but never publishes on an early or late permission grant`() = runTest {
+        for (early in listOf(true, false)) {
+            val rtc = FakeMatrixRtcClient()
+            val controller = createController(
+                rtcClient = rtc,
+                isAudioCall = false,
+                isStartingCall = false,
+                roomIsDm = true,
+                nativePlus = true,
+                startVideoMuted = true,
+            )
+            if (early) controller.setCameraPermissionGranted(true)
+            controller.setMicrophonePermissionGranted(true)
+            runCurrent()
+            if (!early) controller.setCameraPermissionGranted(true)
+            runCurrent()
+
+            val session = requireNotNull(rtc.lastCall?.lastMediaSession)
+            assertThat(controller.state.value?.settledIntent).isEqualTo(MatrixRtcCallIntent.VIDEO)
+            assertThat(controller.state.value?.isCameraEnabled).isFalse()
+            assertThat(session.cameraEnabledCalls).doesNotContain(true)
+
+            controller.setCameraEnabled(true)
+            runCurrent()
+            assertThat(session.cameraEnabledCalls).contains(true)
+            controller.hangUp()
+            runCurrent()
+        }
     }
 
     /**
@@ -1945,6 +2108,141 @@ class DefaultElementCallControllerTest {
         assertThat(controller.state.value?.isScreenSharing).isTrue()
     }
 
+    @Test
+    fun `projection waits for service confirmation and duplicate taps cannot reuse the grant`() = runTest {
+        val ready = CompletableDeferred<Boolean>()
+        val platform = FakeElementCallPlatform()
+        val rtc = FakeMatrixRtcClient()
+        val controller = createController(rtcClient = rtc, platform = platform, nativePlus = true, enableScreenSharing = true)
+        val attempt = requireNotNull(controller.state.value?.attemptId)
+        platform.confirmProjection = {
+            assertThat(it).isEqualTo(attempt)
+            ready.await()
+        }
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val media = requireNotNull(rtc.lastCall?.lastMediaSession)
+        platform.startForegroundServiceProjecting.clear()
+        repeat(2) { controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent())) }
+        runCurrent()
+        assertThat(media.screenShareCalls).isEmpty()
+        assertThat(platform.startForegroundServiceProjecting).containsExactly(true)
+        ready.complete(true)
+        runCurrent()
+        assertThat(media.screenShareCalls).containsExactly(true to true)
+    }
+
+    @Test
+    fun `projection rejection timeout and stop before confirmation release the service and allow retry`() = runTest {
+        val platform = FakeElementCallPlatform()
+        val rtc = FakeMatrixRtcClient()
+        val controller = createController(rtcClient = rtc, platform = platform, nativePlus = true, enableScreenSharing = true)
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val media = requireNotNull(rtc.lastCall?.lastMediaSession)
+        platform.startForegroundServiceProjecting.clear()
+        platform.confirmProjection = { false }
+        controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
+        runCurrent()
+        platform.confirmProjection = { throw SecurityException() }
+        controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
+        runCurrent()
+        val late = CompletableDeferred<Boolean>()
+        platform.confirmProjection = { late.await() }
+        controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
+        advanceTimeBy(DefaultElementCallController.PROJECTION_SERVICE_TIMEOUT)
+        runCurrent()
+        controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
+        runCurrent()
+        controller.setScreenShareEnabled(null)
+        runCurrent()
+        late.complete(true)
+        runCurrent()
+        assertThat(media.screenShareCalls).doesNotContain(true to true)
+        assertThat(platform.startForegroundServiceProjecting).containsExactly(true, false, true, false, true, false, true, false).inOrder()
+        platform.confirmProjection = { true }
+        controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
+        runCurrent()
+        assertThat(media.isScreenSharing.value).isTrue()
+    }
+
+    @Test
+    fun `an immediate retry waits for the cancelled upgrade before claiming the next grant`() = runTest {
+        val first = CompletableDeferred<Boolean>()
+        val platform = FakeElementCallPlatform().apply { confirmProjection = { first.await() } }
+        val rtc = FakeMatrixRtcClient()
+        val controller = createController(rtcClient = rtc, platform = platform, nativePlus = true, enableScreenSharing = true)
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val media = requireNotNull(rtc.lastCall?.lastMediaSession)
+        platform.startForegroundServiceProjecting.clear()
+        controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
+        runCurrent()
+        platform.confirmProjection = { true }
+        controller.setScreenShareEnabled(null)
+        controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
+        runCurrent()
+        first.complete(true)
+        runCurrent()
+        assertThat(platform.startForegroundServiceProjecting).containsExactly(true, false, true).inOrder()
+        assertThat(media.screenShareCalls).containsExactly(false to false, true to true).inOrder()
+        assertThat(controller.state.value?.isScreenSharing).isTrue()
+    }
+
+    @Test
+    fun `a redial in the same room never inherits an outstanding projection grant`() = runTest {
+        val gate = CompletableDeferred<Boolean>()
+        val platform = FakeElementCallPlatform().apply { confirmProjection = { gate.await() } }
+        val rtc = FakeMatrixRtcClient()
+        val controller = createController(rtcClient = rtc, platform = platform, nativePlus = true, enableScreenSharing = true)
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val first = requireNotNull(controller.state.value)
+        val media = requireNotNull(rtc.lastCall?.lastMediaSession)
+        controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
+        runCurrent()
+        controller.hangUp()
+        runCurrent()
+        controller.startCall(first.callData)
+        runCurrent()
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val second = requireNotNull(controller.state.value)
+        assertThat(second.attemptId).isNotEqualTo(first.attemptId)
+        gate.complete(true)
+        runCurrent()
+        assertThat(media.screenShareCalls).isEmpty()
+        assertThat(requireNotNull(rtc.lastCall?.lastMediaSession).screenShareCalls).isEmpty()
+    }
+
+    @Test
+    fun `per-call projection requires both Native Plus and the host opt-in and stops with the service type`() = runTest {
+        for ((plus, optIn) in listOf(false to true, true to false, true to true)) {
+            val rtc = FakeMatrixRtcClient()
+            val platform = FakeElementCallPlatform()
+            val controller = createController(rtcClient = rtc, platform = platform, nativePlus = plus, enableScreenSharing = optIn)
+            controller.setMicrophonePermissionGranted(true)
+            runCurrent()
+            val session = requireNotNull(rtc.lastCall?.lastMediaSession)
+            platform.startForegroundServiceProjecting.clear()
+            assertThat(controller.state.value?.isScreenShareAvailable).isEqualTo(plus && optIn)
+            controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
+            runCurrent()
+            if (plus && optIn) {
+                assertThat(session.isScreenSharing.value).isTrue()
+                controller.setScreenShareEnabled(null)
+                runCurrent()
+                assertThat(session.isScreenSharing.value).isFalse()
+                assertThat(platform.startForegroundServiceProjecting).containsExactly(true, false).inOrder()
+            } else {
+                assertThat(session.screenShareCalls).isEmpty()
+                assertThat(platform.startForegroundServiceProjecting).isEmpty()
+            }
+            controller.hangUp()
+            runCurrent()
+        }
+    }
+
     /**
      * Screen sharing is opt-in, and the reason is the manifest: a host that has not declared the
      * `mediaProjection` service type would get a `SecurityException` from the very first line of a
@@ -1998,11 +2296,15 @@ class DefaultElementCallControllerTest {
     @Test
     fun `a share ended from outside the app turns the state off`() = runTest {
         val rtcClient = FakeMatrixRtcClient()
-        val controller = createController(rtcClient = rtcClient, isScreenSharingEnabled = true)
+        val platform = FakeElementCallPlatform()
+        val controller = createController(rtcClient = rtcClient, platform = platform, isScreenSharingEnabled = true)
         controller.setMicrophonePermissionGranted(true)
         runCurrent()
         val call = rtcClient.lastCall?.lastMediaSession!!
-        call.setScreenShareEnabled(enabled = true, token = MatrixRtcScreenCaptureToken(Intent()))
+        platform.startForegroundServiceProjecting.clear()
+        controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
+        runCurrent()
+        controller.setCameraPermissionGranted(true)
         runCurrent()
         assertThat(controller.state.value?.isScreenSharing).isTrue()
 
@@ -2010,6 +2312,7 @@ class DefaultElementCallControllerTest {
         runCurrent()
 
         assertThat(controller.state.value?.isScreenSharing).isFalse()
+        assertThat(platform.startForegroundServiceProjecting).containsExactly(true, true, false).inOrder()
     }
 
     /**
@@ -2453,6 +2756,8 @@ class DefaultElementCallControllerTest {
         ringLifetime: Duration? = null,
         roomIsDm: Boolean? = false,
         nativePlus: Boolean = false,
+        startVideoMuted: Boolean = false,
+        enableScreenSharing: Boolean = false,
         roomContextProvider: FakeElementCallRoomContextProvider = FakeElementCallRoomContextProvider(
             roomContext = roomIsDm?.let { ElementCallRoomContext(displayName = "A room", isDm = it, members = emptyMap()) },
         ),
@@ -2488,6 +2793,8 @@ class DefaultElementCallControllerTest {
                 isStartingCall = isStartingCall,
                 isDm = roomIsDm == true,
                 isNativePlusEnabled = nativePlus,
+                startVideoMuted = startVideoMuted,
+                enableScreenSharing = enableScreenSharing,
                 skipsLobby = true,
             )
         )

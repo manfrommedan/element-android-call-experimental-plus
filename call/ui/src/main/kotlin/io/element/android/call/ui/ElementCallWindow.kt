@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -222,7 +223,8 @@ private fun CallScreenWindow(
     onClose: () -> Unit,
     onOpenAppSettings: () -> Unit,
 ) {
-    val permissions = rememberCallPermissions(controller = controller, current = current)
+    // A replacement lobby must not inherit the previous call's ActivityResult launchers.
+    val permissions = key(current.attemptId) { rememberCallPermissions(controller = controller, current = current) }
     val navigator = remember(permissions) {
         object : ElementCallNavigator {
             override fun close() = onClose()
@@ -307,13 +309,17 @@ internal fun isRefusedWithoutAsking(granted: Boolean, rationaleBefore: Boolean, 
 internal fun rememberCallPermissions(controller: ElementCallController, current: ElementCallSnapshot): CallPermissions {
     val context = LocalContext.current
     val activity = LocalActivity.current
+    val attemptId = current.attemptId
+    fun stillCurrent() = controller.state.value?.let { it.attemptId == attemptId } == true
     // After a first refusal the system still asks; after a second, or "don't ask again", it answers alone (045 R27).
     val canRequestMicrophone = remember { mutableStateOf(false) }
     val microphoneLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!stillCurrent()) return@rememberLauncherForActivityResult
         controller.setMicrophonePermissionGranted(granted)
         canRequestMicrophone.value = activity.shouldShowRationale(Manifest.permission.RECORD_AUDIO)
     }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!stillCurrent()) return@rememberLauncherForActivityResult
         controller.setCameraPermissionGranted(granted)
     }
     // A refusal can only be told apart from a dialog the user answered after the fact: Android does not say beforehand
@@ -321,6 +327,7 @@ internal fun rememberCallPermissions(controller: ElementCallController, current:
     val isCameraRefusedDialogVisible = rememberSaveable { mutableStateOf(false) }
     var cameraRationaleBefore by remember { mutableStateOf(false) }
     val cameraTapLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!stillCurrent()) return@rememberLauncherForActivityResult
         controller.setCameraPermissionGranted(granted)
         if (granted) {
             // The tap is the ask: a voice call tapped while joining has no call yet to turn the camera on in (042 R3).
@@ -332,7 +339,13 @@ internal fun rememberCallPermissions(controller: ElementCallController, current:
     // Not a permission request: the screen-capture dialog returns an Intent that *is* the grant,
     // single-use, so there is nothing to remember and nothing to check before asking. A refusal
     // comes back as a non-OK result code and simply means no share.
+    // Save only the attempt identity across rotation, never the single-use grant.
+    var projectionRequestedFor by rememberSaveable { mutableStateOf<String?>(null) }
     val screenCaptureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val requestedFor = projectionRequestedFor
+        projectionRequestedFor = null
+        val active = controller.state.value
+        if (active == null || !active.isScreenShareAvailable || requestedFor != active.attemptId) return@rememberLauncherForActivityResult
         val resultData = result.data
         if (result.resultCode == Activity.RESULT_OK && resultData != null) {
             controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(resultData))
@@ -393,7 +406,7 @@ internal fun rememberCallPermissions(controller: ElementCallController, current:
     // The intent the core settled, which a call opened without a choice waits for (045 R17).
     LaunchedEffect(current.settledIntent, current.isMicrophonePermissionGranted) {
         // A call opened on the lobby asked there.
-        if (current.callData.showsLobby) return@LaunchedEffect
+        if (current.callData.showsLobby || current.callData.startVideoMuted) return@LaunchedEffect
         if (current.settledIntent != MatrixRtcCallIntent.VIDEO || !current.isMicrophonePermissionGranted) return@LaunchedEffect
         if (current.isCameraPermissionGranted) return@LaunchedEffect
         if (context.isGranted(Manifest.permission.CAMERA)) {
@@ -415,11 +428,15 @@ internal fun rememberCallPermissions(controller: ElementCallController, current:
                     cameraTapLauncher.launch(Manifest.permission.CAMERA)
                 }
             },
-            requestScreenCapture = {
+            requestScreenCapture = request@{
+                val active = controller.state.value ?: return@request
+                if (!active.isScreenShareAvailable) return@request
+                if (active.callData.isNativePlusEnabled && (active.connectedAtElapsedMs == null || projectionRequestedFor != null)) return@request
                 val projectionManager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
                 if (projectionManager == null) {
                     Timber.w("ElementCall: no MediaProjectionManager, cannot share the screen")
                 } else {
+                    projectionRequestedFor = active.attemptId
                     screenCaptureLauncher.launch(projectionManager.createScreenCaptureIntent())
                 }
             },

@@ -101,7 +101,7 @@ data class ElementCallScreenState(
     val roomName: String?,
     /** Whether the room is a DM. False until the room has been read. Decides whether the duration is shown over the stage. */
     val isDm: Boolean,
-    val isNativePlusEnabled: Boolean = false,
+    val isNativePlusEnabled: Boolean,
     /** When media first connected, on the elapsed-realtime clock, or null while connecting. */
     val connectedAtElapsedMs: Long?,
     /**

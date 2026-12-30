@@ -60,6 +60,7 @@ class DefaultCallAudioDeviceController(
     private var legacySco: LegacyBluetoothSco? = null
 
     private var hasRegisteredCallbacks = false
+    private var unregisterRouteListener: (() -> Unit)? = null
 
     /**
      * Turns the screen off when the phone is against an ear, and only then.
@@ -80,14 +81,21 @@ class DefaultCallAudioDeviceController(
      * in a web app that would otherwise disagree with the platform; here the platform's answer is
      * the truth and the UI follows it.
      */
-    @get:RequiresApi(Build.VERSION_CODES.S)
-    private val communicationDeviceChangedListener by lazy {
-        AudioManager.OnCommunicationDeviceChangedListener { device ->
-            if (!hasRegisteredCallbacks) return@OnCommunicationDeviceChangedListener
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun registerRouteListener(): () -> Unit {
+        // The main executor can still deliver a queued callback after stop and a subsequent start.
+        var active = true
+        val listener = AudioManager.OnCommunicationDeviceChangedListener { device ->
+            if (!active) return@OnCommunicationDeviceChangedListener
             Timber.d("CallAudio: platform routed to ${device?.type}")
             val selected = device?.toCallAudioDevice(nativePlus)
             _selectedDevice.value = selected
             if (nativePlus) updateProximityWakeLock(selected)
+        }
+        audioManager.addOnCommunicationDeviceChangedListener(context.mainExecutor, listener)
+        return {
+            active = false
+            audioManager.removeOnCommunicationDeviceChangedListener(listener)
         }
     }
 
@@ -156,7 +164,7 @@ class DefaultCallAudioDeviceController(
         refreshDevices()
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            audioManager.addOnCommunicationDeviceChangedListener(context.mainExecutor, communicationDeviceChangedListener)
+            unregisterRouteListener = registerRouteListener()
         }
         hasRegisteredCallbacks = true
 
@@ -257,9 +265,8 @@ class DefaultCallAudioDeviceController(
     override fun stop() {
         if (hasRegisteredCallbacks) {
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                audioManager.removeOnCommunicationDeviceChangedListener(communicationDeviceChangedListener)
-            }
+            unregisterRouteListener?.invoke()
+            unregisterRouteListener = null
             hasRegisteredCallbacks = false
         }
 

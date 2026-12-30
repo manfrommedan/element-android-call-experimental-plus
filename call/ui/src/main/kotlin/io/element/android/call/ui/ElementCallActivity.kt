@@ -17,7 +17,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
+import android.text.format.DateUtils
 import android.view.Choreographer
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -83,6 +85,7 @@ class ElementCallActivity : ComponentActivity() {
     // The window's own mode, not the controller's flag, which is set as soon as the window is asked for: the
     // screen must keep drawing the call until the system has taken its picture to shrink.
     private var isFloating by mutableStateOf(false)
+    private var endedDuration by mutableStateOf<String?>(null)
 
     // Home from Android 12: the system shrinks the screen without waiting, so the chrome goes at once instead.
     private var isLeavingForPictureInPicture by mutableStateOf(false)
@@ -115,10 +118,23 @@ class ElementCallActivity : ComponentActivity() {
         // A way out that ended somewhere else, a dialog or Recents left again, brings the chrome back.
         lifecycle.addObserver(LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) isLeavingForPictureInPicture = false })
         lifecycleScope.launch {
-            controller.state.first { it == null }
+            var connectedAt: Long? = null
+            controller.state.first { snapshot ->
+                if (snapshot != null) {
+                    connectedAt = snapshot.connectedAtElapsedMs.takeIf { snapshot.callData.isNativePlusEnabled && snapshot.isMaximized }
+                }
+                snapshot == null
+            }
             Timber.d("ElementCall: call over, closing the call screen")
             forgetCallSpotlightMemory(controller)
-            close()
+            val start = connectedAt
+            if (start != null && !isFloating && !isLeavingForPictureInPicture && !isFinishing &&
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+            ) {
+                endedDuration = DateUtils.formatElapsedTime((SystemClock.elapsedRealtime() - start).coerceAtLeast(0L) / 1000)
+            } else {
+                close()
+            }
         }
         lifecycleScope.launch {
             // Minimized by something other than this screen, the notification or a host, say.
@@ -128,12 +144,18 @@ class ElementCallActivity : ComponentActivity() {
         setContent {
             host.CallScreenContent { style ->
                 ElementCallTheme(style = style) {
+                    val duration = endedDuration
+                    if (duration != null) {
+                        CallEndedScreen(duration, onClose = ::close)
+                        return@ElementCallTheme
+                    }
                     CameraEffectsWindow(controller, isFloating || isLeavingForPictureInPicture) {
                         ElementCallWindow(
                             controller = controller,
                             isInPictureInPicture = isFloating,
                             onMinimize = ::minimize,
-                            onClose = ::close,
+                            // The Activity's state collector handles the final null, including the summary.
+                            onClose = { if (controller.state.value != null) close() },
                             onOpenAppSettings = ::openAppSettings,
                             isLeavingForPictureInPicture = isLeavingForPictureInPicture,
                             onPictureInPictureShow = { pictureInPictureShown?.complete(Unit) },
@@ -141,6 +163,15 @@ class ElementCallActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // singleTask can receive the next call while the previous summary is still visible.
+        if (endedDuration != null && host.elementCallController?.state?.value != null) {
+            endedDuration = null
+            recreate()
         }
     }
 
@@ -153,6 +184,7 @@ class ElementCallActivity : ComponentActivity() {
     // A rotation is not leaving: the camera keeps running through it (R34).
     override fun onStop() {
         super.onStop()
+        if (endedDuration != null && !isChangingConfigurations) close()
         if (::controller.isInitialized && !isChangingConfigurations) controller.setCallScreenVisible(false)
     }
 

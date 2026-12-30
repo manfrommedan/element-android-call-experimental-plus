@@ -41,6 +41,12 @@ internal class FakeElementCallPlatform(
      * that it happened.
      */
     val startForegroundServiceProjecting = mutableListOf<Boolean>()
+    var confirmProjection: suspend (String) -> Boolean = { true }
+
+    override suspend fun awaitProjectionService(attemptId: String): Boolean {
+        startForegroundService(isProjecting = true)
+        return confirmProjection(attemptId)
+    }
 
     override fun elapsedRealtimeMs(): Long = elapsedRealtimeMs
 
