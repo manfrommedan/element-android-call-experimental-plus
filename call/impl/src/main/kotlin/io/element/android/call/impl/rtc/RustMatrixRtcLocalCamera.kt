@@ -7,7 +7,9 @@
 
 package io.element.android.call.impl.rtc
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import io.element.android.call.api.ElementCallDispatchers
 import io.element.android.call.api.rtc.MatrixRtcLocalCamera
 import io.element.android.call.api.rtc.MatrixRtcVideoFrame
@@ -15,6 +17,7 @@ import io.element.android.call.impl.rtc.media.CameraVideoCapture
 import io.element.android.call.impl.rtc.media.PreparedCamera
 import io.element.android.call.impl.util.runCatchingExceptions
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +29,7 @@ import timber.log.Timber
 
 /** Our camera over libwebrtc's capturer, from the lobby into the call (feature-hq 045 R49). */
 internal class RustMatrixRtcLocalCamera(
-    context: Context,
+    private val context: Context,
     private val dispatchers: ElementCallDispatchers,
     enableEffects: Boolean = false,
 ) : MatrixRtcLocalCamera {
@@ -48,6 +51,7 @@ internal class RustMatrixRtcLocalCamera(
 
     /** Start, stop and attach never interleave: a stop racing a start would leave the camera open with nothing to close it. */
     private val lock = Any()
+    private var attachedTrack: FfiLocalTrack? = null
 
     /** The camera open and its format, or null while stopped: what the session publishes a track with. */
     val prepared: PreparedCamera? get() = capture.camera
@@ -75,13 +79,47 @@ internal class RustMatrixRtcLocalCamera(
     }
 
     /** Publish the running capture to [track]: nothing reopens (R49). */
-    fun attach(track: FfiLocalTrack) = synchronized(lock) { capture.attach(track) }
+    fun attach(track: FfiLocalTrack) = synchronized(lock) {
+        capture.attach(track)
+        attachedTrack = track
+    }
 
-    fun detach() = synchronized(lock) { capture.detach() }
+    fun detach() = synchronized(lock) {
+        attachedTrack = null
+        capture.detach()
+    }
+
+    /** A Camera2 capturer can stay allocated after losing its device during a projection change. */
+    suspend fun checkAfterProjectionChange(onFailure: () -> Unit) {
+        val initial = synchronized(lock) { capture.camera?.takeIf { attachedTrack != null } } ?: return
+        checkCameraProgress({ capture.capturedFrames }) { previous ->
+            synchronized(lock) {
+                val track = attachedTrack ?: return@synchronized
+                if (capture.camera !== initial || capture.capturedFrames != previous) return@synchronized
+                runCatchingExceptions {
+                    capture.stop()
+                    check(context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+                    check(capture.start(initial))
+                    capture.attach(track)
+                }.onFailure {
+                    Timber.w("MatrixRTC: camera recovery failed (%s)", it.javaClass.simpleName)
+                    stop()
+                    onFailure()
+                }
+            }
+        }
+    }
 
     override fun stop() = synchronized(lock) {
+        attachedTrack = null
         if (capture.isCapturing) Timber.i("MatrixRTC: stopping the camera")
         capture.stop()
         _isCapturing.value = false
     }
+}
+
+internal suspend fun checkCameraProgress(frameCount: () -> Long, onStall: (Long) -> Unit) {
+    val initial = frameCount()
+    delay(2_000)
+    if (frameCount() == initial) onStall(initial)
 }

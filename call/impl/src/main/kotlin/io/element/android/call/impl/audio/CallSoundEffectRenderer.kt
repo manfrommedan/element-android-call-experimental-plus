@@ -28,6 +28,7 @@ internal enum class CallSoundEffect(@RawRes val resId: Int, val requiresDirectFe
     LEAVE(R.raw.element_call_left_call),
     RAISE_HAND(R.raw.element_call_raise_hand),
     RINGBACK(R.raw.element_call_ringtone),
+    DIRECT_RINGBACK(R.raw.element_call_voice_ringback, requiresDirectFeedback = true),
     DECLINED(R.raw.element_call_call_declined),
     TIMEOUT(R.raw.element_call_call_timeout),
     CONNECTED(R.raw.element_call_voice_connected, requiresDirectFeedback = true),

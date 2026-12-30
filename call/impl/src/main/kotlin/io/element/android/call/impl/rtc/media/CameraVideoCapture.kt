@@ -110,6 +110,11 @@ internal class CameraVideoCapture(
     /** Whether the camera is open. */
     val isCapturing: Boolean get() = capturer != null
 
+    // Count input, not published frames: a rejected segmentation mask is not a camera stall.
+    @Volatile
+    var capturedFrames = 0L
+        private set
+
     /** Open [camera] for the self view; nothing is published until [attach]. @return whether it opened. */
     fun start(camera: PreparedCamera): Boolean {
         if (capturer != null) return true
@@ -261,6 +266,7 @@ internal class CameraVideoCapture(
         }
 
         override fun onFrameCaptured(frame: VideoFrame) {
+            capturedFrames++
             val buffer = frame.buffer
             val size = CameraCaptureFormat.scaledToShortEdge(buffer.width, buffer.height, outputShortEdge)
             if (size.width == buffer.width && size.height == buffer.height) {

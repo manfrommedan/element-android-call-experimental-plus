@@ -8,6 +8,7 @@
 package io.element.android.call.impl.rtc.media
 
 import com.google.common.truth.Truth.assertThat
+import io.element.android.call.impl.rtc.checkCameraProgress
 import io.element.android.call.impl.util.runCatchingExceptions
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -20,6 +21,26 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ScreenShareLifecycleTest {
+    @Test
+    fun `a projection change only recovers stalled capture`() = runTest {
+        var frames = 42L
+        val stalls = mutableListOf<Long>()
+        val healthy = launch { checkCameraProgress({ frames }, stalls::add) }
+        runCurrent()
+        frames++
+        healthy.join()
+        assertThat(stalls).isEmpty()
+        checkCameraProgress({ frames }, stalls::add)
+        assertThat(stalls).containsExactly(43L)
+    }
+
+    @Test
+    fun `a superseded projection check cannot reopen the camera`() = runTest {
+        val check = launch { checkCameraProgress({ 0L }) { error("late recovery") } }
+        runCurrent()
+        check.cancelAndJoin()
+    }
+
     @Test
     fun `system stop and a simultaneous stop tap retract a publication once`() = runTest {
         var stops = 0

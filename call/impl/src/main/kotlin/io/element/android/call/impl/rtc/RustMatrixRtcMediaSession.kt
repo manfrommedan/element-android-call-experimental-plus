@@ -46,6 +46,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -296,6 +298,16 @@ internal class RustMatrixRtcMediaSession(
      * slow collector skips superseded rosters rather than queueing them.
      */
     private fun pumpTiles() {
+        if (camera.effects != null) {
+            callScope.launch(dispatchers.io) {
+                // Includes revocation from Android's sharing indicator, not just the in-call button.
+                isScreenSharing.drop(1).collectLatest {
+                    if (isCameraEnabled.value) {
+                        camera.checkAfterProjectionChange { _isCameraEnabled.value = false }
+                    }
+                }
+            }
+        }
         callScope.launch {
             pump("tile roster", seed = { mediaSession.roster() }, next = { mediaSession.nextRoster() }) { roster ->
                 val mapped = roster.map()

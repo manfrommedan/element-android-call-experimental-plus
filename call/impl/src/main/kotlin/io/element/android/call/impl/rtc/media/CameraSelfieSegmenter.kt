@@ -8,22 +8,23 @@
 package io.element.android.call.impl.rtc.media
 
 import android.content.Context
-import org.tensorflow.lite.InterpreterApi
+import io.element.android.call.impl.R
+import org.tensorflow.lite.Interpreter
 import java.io.DataInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 
 /**
- * Runs the bundled selfie model in the app's LiteRT runtime. Its metadata specifies RGB / 255
- * and its final logistic operator emits one foreground confidence per pixel.
+ * MediaPipe Selfie Segmenter (256x256 RGB / 255). The final Convolution2DTransposeBias
+ * is encoded as builtin TRANSPOSE_CONV with bias so the CPU kernel works without XNNPACK.
  */
-internal class CameraSelfieSegmenter(context: Context, modelPath: String) : AutoCloseable {
+internal class CameraSelfieSegmenter(context: Context) : AutoCloseable {
     private val input = floatBuffer(SIZE * SIZE * 3)
     private val output = floatBuffer(SIZE * SIZE)
 
     // Keep the model buffer alive and unmodified for the interpreter's lifetime.
-    private val model = DataInputStream(context.assets.open(modelPath)).use { stream ->
+    private val model = DataInputStream(context.resources.openRawResource(R.raw.element_call_selfie)).use { stream ->
         val bytes = ByteArray(MODEL_LENGTH)
         stream.readFully(bytes)
         check(stream.read() == -1) { "Unsupported selfie model size" }
@@ -31,11 +32,9 @@ internal class CameraSelfieSegmenter(context: Context, modelPath: String) : Auto
         check(hash == MODEL_SHA256) { "Unsupported selfie model" }
         ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).put(bytes).apply { rewind() }
     }
-    private val interpreter = InterpreterApi.create(
+    private val interpreter = Interpreter(
         model,
-        InterpreterApi.Options()
-            .setRuntime(InterpreterApi.Options.TfLiteRuntime.FROM_APPLICATION_ONLY)
-            .setNumThreads(2),
+        Interpreter.Options().setNumThreads(2),
     )
 
     fun segment(pixels: IntArray): CameraMask? {
@@ -57,10 +56,9 @@ internal class CameraSelfieSegmenter(context: Context, modelPath: String) : Auto
 
     companion object {
         const val SIZE = 256
-        private const val MODEL_LENGTH = 249537
+        private const val MODEL_LENGTH = 249472
 
-        // A web bundle update can change the input or the meaning of the output even without changing the tensor sizes.
-        private const val MODEL_SHA256 = "191ac9529ae506ee0beefa6b2c945a172dab9d07d1e802a290a4e4038226658b"
+        private const val MODEL_SHA256 = "ce1004b4a329e0cc2dd3d7087c79548193af87812aac16edf0d58f8e1b8058b2"
 
         private fun floatBuffer(size: Int): ByteBuffer =
             ByteBuffer.allocateDirect(size * Float.SIZE_BYTES).order(ByteOrder.nativeOrder())

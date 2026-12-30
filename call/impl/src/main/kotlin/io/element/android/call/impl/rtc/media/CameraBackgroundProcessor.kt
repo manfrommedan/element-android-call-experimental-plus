@@ -27,7 +27,7 @@ internal class CameraBackgroundProcessor(
     private val context: Context,
     private val assets: CameraEffectAssets,
 ) : AutoCloseable {
-    private val segmenter = CameraSelfieSegmenter(context, assets.model)
+    private val segmenter = CameraSelfieSegmenter(context)
     private var cachedBackground: Background? = null
 
     fun apply(frame: PackedVideoFrame, effect: MatrixRtcCameraEffect, photo: Uri?): Boolean {

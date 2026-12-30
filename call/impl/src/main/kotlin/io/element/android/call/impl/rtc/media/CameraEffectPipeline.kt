@@ -37,19 +37,17 @@ internal data class PackedVideoFrame(
 )
 
 internal data class CameraEffectAssets(
-    val model: String,
     val backgrounds: Map<MatrixRtcCameraEffect, String>,
 ) {
     companion object {
         fun find(context: Context): CameraEffectAssets? {
             val directory = "element-call-plus/assets"
             val files = runCatchingExceptions { context.assets.list(directory).orEmpty() }.getOrNull() ?: return null
-            val model = files.singleOrNull { it.startsWith("selfie_segmenter-") && it.endsWith(".tflite") } ?: return null
             val backgrounds = mapOf(MatrixRtcCameraEffect.ARC to "background-arc-", MatrixRtcCameraEffect.GLOW to "background-glow-")
                 .mapNotNull { (effect, prefix) ->
                     files.singleOrNull { it.startsWith(prefix) && it.endsWith(".jpg") }?.let { effect to "$directory/$it" }
                 }.toMap()
-            return CameraEffectAssets("$directory/$model", backgrounds)
+            return CameraEffectAssets(backgrounds)
         }
     }
 }
@@ -234,11 +232,13 @@ internal class CameraEffectPipeline(
             try {
                 val processor = current.processor ?: CameraBackgroundProcessor(context, assets).also { current.processor = it }
                 ready = processor.apply(packed, effect, framePhoto)
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
                 // Drop the frame, never substitute camera pixels for a selected background.
+                Timber.w("MatrixRTC: background processing failed (%s)", failure.javaClass.simpleName)
                 failed = true
-            } catch (_: LinkageError) {
+            } catch (failure: LinkageError) {
                 // The native runtime is not necessarily loadable on the host's ABI.
+                Timber.w("MatrixRTC: background runtime unavailable (%s)", failure.javaClass.simpleName)
                 failed = true
             } finally {
                 synchronized(lock) {

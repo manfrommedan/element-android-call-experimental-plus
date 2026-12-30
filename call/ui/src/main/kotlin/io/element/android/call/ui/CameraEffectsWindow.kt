@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
@@ -39,9 +38,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -50,8 +47,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -87,6 +86,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
+internal val LocalOpenCameraEffects = compositionLocalOf<(() -> Unit)?> { null }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CameraEffectsWindow(
@@ -113,11 +114,19 @@ internal fun CameraEffectsWindow(
     var gallery by remember(effects) { mutableStateOf(emptyList<MatrixRtcCameraBackground>()) }
     var isBusy by remember(effects) { mutableStateOf(false) }
     var error by remember(effects) { mutableStateOf<Int?>(null) }
-    LaunchedEffect(isFloating) {
-        if (isFloating) showPicker = false
+    val canOpen = preview != null && !isFloating
+    LaunchedEffect(canOpen) {
+        if (!canOpen) showPicker = false
     }
-    LaunchedEffect(effects, showPicker, isBusy) {
-        if (showPicker && !isBusy) gallery = effects.savedPhotos()
+    // A fast file operation can start and finish between two compositions.
+    // Invalidate in-flight reads even when Compose never observes isBusy = true.
+    var galleryRevision by remember(effects) { mutableStateOf(0) }
+    LaunchedEffect(effects, showPicker, galleryRevision) {
+        val revision = galleryRevision
+        if (showPicker) {
+            val photos = effects.savedPhotos()
+            if (revision == galleryRevision) gallery = photos
+        }
     }
     val photoPicker = rememberLauncherForActivityResult(CallBackgroundPhotoPicker) { uri ->
         val request = pendingPhoto
@@ -129,7 +138,11 @@ internal fun CameraEffectsWindow(
                     isBusy = true
                     scope.launch {
                         try {
-                            if (!request.effects.savePhoto(uri.toString())) error = R.string.element_call_camera_effect_gallery_save_failed_android
+                            if (request.effects.savePhoto(uri.toString())) {
+                                galleryRevision++
+                            } else {
+                                error = R.string.element_call_camera_effect_gallery_save_failed_android
+                            }
                         } finally {
                             isBusy = false
                         }
@@ -153,27 +166,12 @@ internal fun CameraEffectsWindow(
         }
     }
     Box(Modifier.fillMaxSize()) {
-        content()
+        val openPicker: (() -> Unit)? = if (canOpen) ({ showPicker = true }) else null
+        CompositionLocalProvider(LocalOpenCameraEffects provides openPicker, content = content)
         val isFrontCamera = preview
         if (isFrontCamera != null && !isFloating) {
-            val state by effects.state.collectAsState()
-            val label = when (state.status) {
-                MatrixRtcCameraEffectStatus.UNAVAILABLE -> R.string.element_call_camera_effect_unavailable_android
-                MatrixRtcCameraEffectStatus.APPLYING -> R.string.element_call_camera_effect_applying_android
-                MatrixRtcCameraEffectStatus.ACTIVE -> state.effect.label()
-                MatrixRtcCameraEffectStatus.OFF -> R.string.element_call_camera_effects_android
-            }
-            FilledTonalButton(
-                modifier = Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(start = 8.dp),
-                onClick = { showPicker = true },
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = ElementCallTheme.colors.bgSubtlePrimary,
-                    contentColor = ElementCallTheme.colors.textPrimary,
-                ),
-            ) {
-                Text(stringResource(label))
-            }
             if (showPicker) {
+                val state by effects.state.collectAsState()
                 val previewHeight = if (LocalConfiguration.current.screenHeightDp >= 540) 150.dp else 88.dp
                 ModalBottomSheet(
                     onDismissRequest = { showPicker = false },
@@ -248,6 +246,7 @@ internal fun CameraEffectsWindow(
                                             } else {
                                                 effects.selectSavedPhoto(background.id)
                                             }
+                                            if (remove) galleryRevision++
                                             if (!succeeded) error = R.string.element_call_camera_effect_gallery_action_failed_android
                                         } finally {
                                             isBusy = false

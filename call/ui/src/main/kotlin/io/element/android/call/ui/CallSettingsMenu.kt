@@ -61,6 +61,17 @@ internal fun CallSettingsMenu(state: ElementCallScreenState, modifier: Modifier 
             // otherwise take the host's theme, and a light-themed host got near-white text on white.
             containerColor = ElementCallTheme.colors.bgSubtlePrimary,
         ) {
+            LocalOpenCameraEffects.current?.let { openEffects ->
+                CallSettingsMenuItem(
+                    text = stringResource(R.string.element_call_camera_effects_android),
+                    icon = ElementCallTheme.icons.cameraOn,
+                    testTag = ElementCallTestTags.CAMERA_EFFECTS,
+                    onClick = {
+                        isExpanded = false
+                        openEffects()
+                    },
+                )
+            }
             CallSettingsMenuItems(
                 isDeveloperModeEnabled = state.isDeveloperModeEnabled,
                 onOpen = { sheet ->

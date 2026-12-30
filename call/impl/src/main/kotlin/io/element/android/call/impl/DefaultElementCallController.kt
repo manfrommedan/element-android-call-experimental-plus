@@ -1248,6 +1248,7 @@ internal class DefaultElementCallController(
     private fun CoroutineScope.observeStatus(rtcCall: MatrixRtcCall, attempt: ElementCallAnalyticsReporter): Job = launch(start = CoroutineStart.UNDISPATCHED) {
         val attemptId = _state.value?.attemptId ?: return@launch
         val feedbackRenderer = soundEffectRenderer?.takeIf { _state.value?.callData?.hasDirectFeedback == true }
+        val ringback = if (feedbackRenderer != null) CallSoundEffect.DIRECT_RINGBACK else CallSoundEffect.RINGBACK
         val feedbackStatus = feedbackRenderer?.let { MutableStateFlow<MatrixRtcCallStatus>(MatrixRtcCallStatus.Connecting) }
         if (feedbackRenderer != null && feedbackStatus != null) {
             launch { playDirectCallFeedback(feedbackStatus, feedbackRenderer::playFeedback) }
@@ -1255,7 +1256,7 @@ internal class DefaultElementCallController(
         rtcCall.status.collect { status ->
             // From the ring going out until it stops ringing, whatever stops it (030 R23).
             val isRinging = status is MatrixRtcCallStatus.Calling && status.ring is MatrixRtcRingPhase.Ringing
-            if (isRinging) soundEffectRenderer?.startLoop(CallSoundEffect.RINGBACK) else soundEffectRenderer?.stopLoop()
+            if (isRinging) soundEffectRenderer?.startLoop(ringback) else soundEffectRenderer?.stopLoop()
             feedbackStatus?.value = status
             // First, before anything is torn down on an end (044 R13).
             attempt.status(status, participants = rtcCall.memberCount.value)
