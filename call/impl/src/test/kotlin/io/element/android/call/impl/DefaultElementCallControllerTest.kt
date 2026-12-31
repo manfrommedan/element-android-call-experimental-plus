@@ -1299,6 +1299,34 @@ class DefaultElementCallControllerTest {
     }
 
     @Test
+    fun `a speaker-only tablet keeps its microphone and output through a voice video round trip`() = runTest {
+        val devices = FakeCallAudioDeviceController(listOf(aSpeaker()))
+        val rtcClient = FakeMatrixRtcClient()
+        val controller = createController(rtcClient = rtcClient, audioDeviceController = devices, roomIsDm = true, nativePlus = true)
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val call = checkNotNull(rtcClient.lastCall)
+        val media = checkNotNull(call.lastMediaSession)
+        for (muted in listOf(false, true)) {
+            controller.setMicrophoneMuted(muted)
+            runCurrent()
+            controller.enableCameraWithPermission()
+            runCurrent()
+            assertThat(media.isCameraEnabled.value).isTrue()
+            assertThat(media.isMicrophoneMuted.value).isEqualTo(muted)
+            assertThat(controller.state.value?.selectedAudioDevice).isEqualTo(aSpeaker())
+            controller.returnToVoice()
+            runCurrent()
+            assertThat(media.isMicrophoneMuted.value).isEqualTo(muted)
+        }
+        assertThat(media.publishMicrophoneCalls).containsExactly(false)
+        assertThat(devices.selections).containsExactly(aSpeaker())
+        assertThat(call.connectMediaCount).isEqualTo(1)
+        controller.hangUp()
+        runCurrent()
+    }
+
+    @Test
     fun `Native Plus upgrades voice to speaker unless the user explicitly chose the route`() = runTest {
         for (manual in listOf(false, true)) {
             val devices = FakeCallAudioDeviceController()

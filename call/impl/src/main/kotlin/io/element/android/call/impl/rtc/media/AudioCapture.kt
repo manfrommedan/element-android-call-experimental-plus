@@ -55,16 +55,8 @@ internal class AudioCapture(
         testTone.set(value)
     }
 
-    /**
-     * @throws SecurityException if [android.Manifest.permission.RECORD_AUDIO] has not been granted.
-     */
     @SuppressLint("MissingPermission")
-    // The read loop has three ways out - a released recorder, a read error and an empty read while
-    // the tone is off - and each is its own exit on purpose, so the log can say which.
-    @Suppress("LoopWithTooManyJumpStatements")
-    fun start(track: FfiLocalTrack) {
-        if (recorder != null) return
-
+    private fun openMicrophone(): AudioRecord? {
         val minBufferSize = AudioRecord.getMinBufferSize(
             AudioFormat.SAMPLE_RATE,
             AndroidAudioFormat.CHANNEL_IN_MONO,
@@ -72,7 +64,7 @@ internal class AudioCapture(
         )
         if (minBufferSize <= 0) {
             Timber.w("MatrixRTC: audio capture unavailable, getMinBufferSize returned $minBufferSize")
-            return
+            return null
         }
         // A few frames of slack so a slow FFI hand-off does not drop samples.
         val bufferSize = maxOf(minBufferSize, AudioFormat.MIN_DEVICE_BUFFER_BYTES)
@@ -88,10 +80,22 @@ internal class AudioCapture(
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             Timber.w("MatrixRTC: AudioRecord failed to initialise")
             record.release()
-            return
+            return null
         }
-        val newRecorder = Recorder(record)
-        newRecorder.startRecording()
+        try {
+            record.startRecording()
+            check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+            return record
+        } catch (failure: Exception) {
+            record.release()
+            throw failure
+        }
+    }
+
+    @Suppress("LoopWithTooManyJumpStatements")
+    fun start(track: FfiLocalTrack) {
+        if (recorder != null) return
+        val newRecorder = Recorder(openMicrophone() ?: return)
 
         // On a thread of its own at audio priority, see audioDispatcher. Capture had the milder half
         // of the problem - the record buffer holds 100 ms - but it is the same loop on the same pool.
@@ -107,7 +111,7 @@ internal class AudioCapture(
                 // Stops on a released record rather than reading from one: the read and the release
                 // are mutually exclusive, so this can only be RELEASED once the record is really gone.
                 val read = newRecorder.read(frame)
-                if (read == Recorder.RELEASED) break
+                if (read == RELEASED) break
                 if (read < 0) {
                     Timber.w("MatrixRTC: AudioRecord.read failed with $read")
                     break
@@ -193,7 +197,8 @@ internal class AudioCapture(
      * The lock is held across the read, so release waits for at most one frame - 10 ms of audio -
      * rather than proceeding underneath it.
      */
-    private class Recorder(private val record: AudioRecord) {
+    private inner class Recorder(initial: AudioRecord) {
+        private var record: AudioRecord? = initial
         private val lock = Any()
         private var job: Job? = null
         private var isReleased = false
@@ -202,16 +207,24 @@ internal class AudioCapture(
             if (isReleased) job.cancel() else this.job = job
         }
 
-        fun startRecording() = synchronized(lock) {
-            if (!isReleased) record.startRecording()
-        }
-
         /** Returns [RELEASED] once the record is gone, which tells the loop to stop. */
         fun read(frame: ByteArray): Int = synchronized(lock) {
             if (isReleased) return RELEASED
             // Caught rather than thrown: capture failing should end capture, not the call and not the
             // process. An unsupervised coroutine throwing here takes the whole app down.
-            runCatchingExceptions { record.read(frame, 0, frame.size) }
+            runCatchingExceptions {
+                readPcmFrame(
+                    size = frame.size,
+                    read = { offset, count -> checkNotNull(record).read(frame, offset, count) },
+                    recover = {
+                        Timber.w("MatrixRTC: replacing invalidated microphone recorder")
+                        record?.release()
+                        record = null
+                        record = openMicrophone()
+                        record != null
+                    },
+                )
+            }
                 .onFailure { Timber.w(it, "MatrixRTC: audio read failed, stopping capture") }
                 .getOrDefault(RELEASED)
         }
@@ -221,23 +234,20 @@ internal class AudioCapture(
                 if (isReleased) return
                 isReleased = true
                 job?.cancel()
-                if (record.state == AudioRecord.STATE_INITIALIZED) {
-                    record.stop()
+                val current = record ?: return
+                record = null
+                try {
+                    if (current.recordingState == AudioRecord.RECORDSTATE_RECORDING) current.stop()
+                } finally {
+                    current.release()
                 }
-                record.release()
             }
-        }
-
-        companion object {
-            /**
-             * Distinct from every `AudioRecord` error code - which run from -1 to -6 - so "we stopped"
-             * is never mistaken for "the device failed" and logged as one.
-             */
-            const val RELEASED = Int.MIN_VALUE
         }
     }
 
     private companion object {
+        const val RELEASED = Int.MIN_VALUE
+
         /** One second of frames: long enough that a single slow read on startup stays quiet. */
         const val SHORT_READS_BEFORE_WARNING = 100
 
@@ -245,4 +255,23 @@ internal class AudioCapture(
         const val TONE_HZ = 440.0
         const val TONE_AMPLITUDE = 8_192.0
     }
+}
+
+/** Complete short reads, but never splice samples from two different recorders into one RTC frame. */
+internal inline fun readPcmFrame(size: Int, read: (Int, Int) -> Int, recover: () -> Boolean): Int {
+    var offset = 0
+    var recovered = false
+    while (offset < size) {
+        val count = read(offset, size - offset)
+        when {
+            count in 1..(size - offset) -> offset += count
+            count == AudioRecord.ERROR_DEAD_OBJECT && !recovered && recover() -> {
+                recovered = true
+                offset = 0
+            }
+            count == 0 -> return offset
+            else -> return count
+        }
+    }
+    return offset
 }
