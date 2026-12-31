@@ -15,6 +15,18 @@ import org.junit.Test
 
 class CallAudioDeviceTypeTest {
     @Test
+    fun `only loudspeaker ringback is louder than the near-ear level`() {
+        for (type in CallAudioDeviceType.entries) {
+            val gain = routedRingbackGain(type)
+            if (type == CallAudioDeviceType.SPEAKER) {
+                assertThat(gain).isWithin(0.001f).of(0.7071f)
+            } else {
+                assertThat(gain).isEqualTo(0.5f)
+            }
+        }
+    }
+
+    @Test
     fun `only Native Plus on the communication device API offers LE headsets and hearing aids`() {
         for (type in listOf(AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID)) {
             assertThat(type.toCallAudioDeviceType(nativePlus = true, sdk = Build.VERSION_CODES.S)).isEqualTo(CallAudioDeviceType.BLUETOOTH)

@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.annotation.RawRes
 import io.element.android.call.api.audio.CallAudioDevice
+import io.element.android.call.api.audio.CallAudioDeviceType
 import io.element.android.call.impl.R
 import io.element.android.call.impl.util.runCatchingExceptions
 import kotlinx.coroutines.CompletableDeferred
@@ -46,6 +47,11 @@ internal enum class CallSoundEffect(@RawRes val resId: Int, val requiresDirectFe
 
 /** Web's sound for a reaction without one of its own, and the volume sample. */
 internal const val GENERIC_REACTION_SOUND = "generic"
+
+private const val RINGBACK_VOLUME = 0.5f
+
+// Raise only the hands-free pulse by 3 dB. Keep the near-ear level on every headset.
+internal fun routedRingbackGain(type: CallAudioDeviceType): Float = if (type == CallAudioDeviceType.SPEAKER) 0.7071f else RINGBACK_VOLUME
 
 /** Plays the call's sound effects over the call's own audio. One per call, released when it ends. */
 internal interface CallSoundEffectRenderer {
@@ -177,7 +183,7 @@ internal class DefaultCallSoundEffectRenderer(
     }
 
     override suspend fun playRoutedRingback(output: CallAudioDevice) {
-        // SoundPool cannot bind a stream to an output. Use the same asset and gain, but
+        // SoundPool cannot bind a stream to an output. Use the same asset, but
         // prepare the player only after the communication route has been confirmed.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             startLoop(CallSoundEffect.DIRECT_RINGBACK)
@@ -214,7 +220,8 @@ internal class DefaultCallSoundEffectRenderer(
                     } ?: return@runCatchingExceptions
                     check(player.setPreferredDevice(target))
                     player.isLooping = true
-                    player.setVolume(RINGBACK_VOLUME, RINGBACK_VOLUME)
+                    val gain = routedRingbackGain(output.type)
+                    player.setVolume(gain, gain)
                     player.start()
                     awaitCancellation()
                 } finally {
@@ -290,8 +297,6 @@ internal class DefaultCallSoundEffectRenderer(
     }
 
     private companion object {
-        /** Half the call's volume, web's default (030 R24). */
-        const val RINGBACK_VOLUME = 0.5f
         const val LOOP_FOREVER = -1
         const val FEEDBACK_LOAD_WAIT_MS = 400L
 
