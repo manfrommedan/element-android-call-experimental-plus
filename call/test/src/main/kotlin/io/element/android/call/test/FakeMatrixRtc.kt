@@ -466,7 +466,7 @@ class FakeMatrixRtcMediaSession(
         cameraEnabledCalls += enabled
         camera?.let {
             if (enabled) {
-                it.start()
+                it.start().onFailure { failure -> return Result.failure(failure) }
                 it.attachCount++
             } else {
                 it.stop()

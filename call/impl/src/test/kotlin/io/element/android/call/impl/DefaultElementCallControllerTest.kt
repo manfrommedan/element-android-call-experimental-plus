@@ -21,6 +21,7 @@ import io.element.android.call.api.ElementCallPreferences
 import io.element.android.call.api.ElementCallRoomContext
 import io.element.android.call.api.ElementCallWindowRect
 import io.element.android.call.api.analytics.NoOpElementCallAnalytics
+import io.element.android.call.api.audio.CallAudioDeviceType
 import io.element.android.call.api.rtc.MatrixRtcAudioLevel
 import io.element.android.call.api.rtc.MatrixRtcCallEnd
 import io.element.android.call.api.rtc.MatrixRtcCallEvent
@@ -665,15 +666,45 @@ class DefaultElementCallControllerTest {
         runCurrent()
         assertThat(renderer.looping).isEqualTo(CallSoundEffect.DIRECT_RINGBACK)
         assertThat(renderer.played).isEmpty()
+        val media = checkNotNull(call.lastMediaSession)
+        media.emit(MatrixRtcCallEvent.ParticipantJoined(A_REMOTE_MEMBER_ID, callee, participantCount = 2))
+        runCurrent()
+        assertThat(renderer.played).isEmpty()
         call.status.value = MatrixRtcCallStatus.Connected(0L, degraded = false)
         runCurrent()
         assertThat(renderer.looping).isNull()
+        media.emit(MatrixRtcCallEvent.ParticipantJoined(A_REMOTE_MEMBER_ID, callee, participantCount = 2))
         call.status.value = MatrixRtcCallStatus.Connected(1L, degraded = false)
         runCurrent()
         assertThat(renderer.played).containsExactly(CallSoundEffect.CONNECTED)
         controller.hangUp()
         runCurrent()
         assertThat(renderer.playedToEnd).containsExactly(CallSoundEffect.DIRECT_CALL_ENDED)
+    }
+
+    @Test
+    fun `Native Plus never announces a connected call when microphone publication fails`() = runTest {
+        val platform = FakeElementCallPlatform()
+        val call = FakeMatrixRtcCall(A_ROOM_ID, "m.call#room").apply {
+            status.value = MatrixRtcCallStatus.Connected(0L, degraded = false)
+            newMediaSession = {
+                FakeMatrixRtcMediaSession().apply {
+                    publishMicrophoneResult = { Result.failure(IllegalStateException("microphone unavailable")) }
+                }
+            }
+        }
+        val controller = createController(
+            rtcClient = FakeMatrixRtcClient(joinResult = { Result.success(call) }),
+            platform = platform,
+            roomIsDm = true,
+            nativePlus = true,
+        )
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        advanceTimeBy(2_000)
+        assertThat(platform.soundEffectRenderers.single().played).doesNotContain(CallSoundEffect.CONNECTED)
+        controller.hangUp()
+        runCurrent()
     }
 
     @Test
@@ -1327,19 +1358,63 @@ class DefaultElementCallControllerTest {
     }
 
     @Test
-    fun `Native Plus upgrades voice to speaker unless the user explicitly chose the route`() = runTest {
+    fun `Native Plus switches the handset to speaker before camera startup even after a manual handset choice`() = runTest {
         for (manual in listOf(false, true)) {
             val devices = FakeCallAudioDeviceController()
-            val controller = createController(audioDeviceController = devices, roomIsDm = true, nativePlus = true)
+            val rtc = FakeMatrixRtcClient()
+            val controller = createController(rtcClient = rtc, audioDeviceController = devices, roomIsDm = true, nativePlus = true)
             controller.setMicrophonePermissionGranted(true)
             runCurrent()
             if (manual) controller.selectAudioDevice(anEarpiece())
+            rtc.cameras.single().startResult = {
+                assertThat(devices.selectedDevice.value).isEqualTo(aSpeaker())
+                Result.success(Unit)
+            }
             controller.enableCameraWithPermission()
             runCurrent()
-            assertThat(devices.selectedDevice.value).isEqualTo(if (manual) anEarpiece() else aSpeaker())
+            assertThat(devices.selectedDevice.value).isEqualTo(aSpeaker())
+            assertThat(devices.selections.count { it == aSpeaker() }).isEqualTo(1)
             controller.returnToVoice()
             runCurrent()
             assertThat(devices.selectedDevice.value).isEqualTo(anEarpiece())
+            controller.hangUp()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun `a failed Native Plus camera start restores voice routing and can be retried`() = runTest {
+        val devices = FakeCallAudioDeviceController()
+        val rtc = FakeMatrixRtcClient()
+        val controller = createController(rtcClient = rtc, audioDeviceController = devices, roomIsDm = true, nativePlus = true)
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        controller.setCameraPermissionGranted(false)
+        runCurrent()
+        assertThat(devices.selections).containsExactly(anEarpiece())
+        rtc.cameras.single().startResult = { Result.failure(IllegalStateException("camera busy")) }
+        controller.enableCameraWithPermission()
+        runCurrent()
+        assertThat(devices.selections).containsExactly(anEarpiece(), aSpeaker(), anEarpiece()).inOrder()
+        rtc.cameras.single().startResult = { Result.success(Unit) }
+        controller.setCameraEnabled(true)
+        runCurrent()
+        assertThat(devices.selectedDevice.value).isEqualTo(aSpeaker())
+        controller.hangUp()
+        runCurrent()
+    }
+
+    @Test
+    fun `switching to video keeps wired USB and Bluetooth audio on the active headset`() = runTest {
+        for (type in listOf(CallAudioDeviceType.WIRED_HEADSET, CallAudioDeviceType.USB_HEADSET, CallAudioDeviceType.BLUETOOTH)) {
+            val headset = aBluetoothHeadset().copy(type = type)
+            val devices = FakeCallAudioDeviceController(listOf(headset, anEarpiece(), aSpeaker()))
+            val controller = createController(audioDeviceController = devices, roomIsDm = true, nativePlus = true)
+            controller.setMicrophonePermissionGranted(true)
+            runCurrent()
+            controller.enableCameraWithPermission()
+            runCurrent()
+            assertThat(devices.selections).containsExactly(headset)
             controller.hangUp()
             runCurrent()
         }

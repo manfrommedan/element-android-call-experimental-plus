@@ -34,6 +34,7 @@ internal class FakeCallSoundEffectRenderer(initialVolume: Float = 0.5f) : CallSo
     var releaseCount = 0
 
     override fun play(sound: CallSoundEffect) {
+        if (sound == CallSoundEffect.CONNECTED) check(ringbackOutput == null)
         played += sound
     }
 

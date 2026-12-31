@@ -26,6 +26,7 @@ import io.element.android.call.api.analytics.ElementCallAnalytics
 import io.element.android.call.api.audio.AudioFocus
 import io.element.android.call.api.audio.CallAudioDevice
 import io.element.android.call.api.audio.CallAudioDeviceController
+import io.element.android.call.api.audio.CallAudioDeviceType
 import io.element.android.call.api.rtc.MatrixRtcCall
 import io.element.android.call.api.rtc.MatrixRtcCallEnd
 import io.element.android.call.api.rtc.MatrixRtcCallEvent
@@ -841,7 +842,7 @@ internal class DefaultElementCallController(
                 call
             }
             if (session != null) {
-                if (session.setCameraEnabled(true).isSuccess && explicit) {
+                if (setSessionCamera(session, enabled = true).isSuccess && explicit) {
                     updateState { if (it.attemptId == attemptId) it.copy(prefersVoiceLayout = false) else it }
                 }
             } else if (_state.value?.attemptId == attemptId) {
@@ -924,6 +925,30 @@ internal class DefaultElementCallController(
 
     override fun returnToVoice() = changeCamera(enabled = false, returnToVoice = true)
 
+    private val ElementCallSnapshot.usesVideoRoute: Boolean
+        get() = !prefersVoiceLayout && (callData.intent == MatrixRtcCallIntent.VIDEO || settledIntent == MatrixRtcCallIntent.VIDEO || isCameraEnabled)
+
+    private suspend fun setSessionCamera(session: MatrixRtcMediaSession, enabled: Boolean): Result<Unit> {
+        val current = _state.value
+        if (!enabled || current == null || !current.callData.isNativePlusEnabled || current.usesVideoRoute || call !== session) {
+            return session.setCameraEnabled(enabled)
+        }
+
+        // Camera publication may wait for the network. Move off the handset before that wait.
+        // A headset stays connected, but its unplug fallback must now be the speaker.
+        val previous = audioDeviceController.selectedDevice.value
+        val wasManual = manualRouteAttempt != null && manualRouteAttempt == current.attemptId
+        if (wasManual && previous?.type != CallAudioDeviceType.EARPIECE) return session.setCameraEnabled(true)
+        manualRouteAttempt = null
+        audioDeviceController.preferSpeakerForVideo(true)
+        return session.setCameraEnabled(true).onFailure {
+            if (call === session && _state.value?.attemptId == current.attemptId && !session.isCameraEnabled.value && manualRouteAttempt == null) {
+                audioDeviceController.preferSpeakerForVideo(false)
+                if (wasManual) manualRouteAttempt = current.attemptId
+            }
+        }
+    }
+
     private fun changeCamera(enabled: Boolean, returnToVoice: Boolean) {
         val attemptId = _state.value?.attemptId ?: return
         scope.launch {
@@ -944,7 +969,7 @@ internal class DefaultElementCallController(
                 active
             }
             if (session != null) {
-                if (session.setCameraEnabled(enabled).isFailure) return@launch
+                if (setSessionCamera(session, enabled).isFailure) return@launch
                 mutex.withLock {
                     val current = _state.value ?: return@launch
                     if (call !== session || current.attemptId != attemptId || session.isCameraEnabled.value != enabled) return@launch
@@ -1198,17 +1223,21 @@ internal class DefaultElementCallController(
         startAudioDevices(preferLoudspeaker = videoRoute, nativePlus = callData.isNativePlusEnabled)
 
         coroutineScope {
-            val joinObservers = startJoinObservers(joined, attempt)
+            val feedback = if (callData.hasDirectFeedback) MutableStateFlow<MatrixRtcCallStatus>(MatrixRtcCallStatus.Connecting) else null
+            val joinObservers = launch(start = CoroutineStart.UNDISPATCHED) {
+                observeStatus(joined, attempt, feedback)
+            }
             connectMediaAndObserve(joined, storedVideoCodec, allowsLivekitGetToken, attempt)?.let { (failure, report) ->
                 joinObservers.cancel()
                 fail(attempt, report, failure)
+                return@coroutineScope
+            }
+            // Connecting the media session and publishing our microphone must succeed first.
+            val renderer = soundEffectRenderer
+            if (feedback != null && renderer != null && call != null) {
+                playDirectCallFeedback(feedback, renderer::playFeedback)
             }
         }
-    }
-
-    /** What the call reports from the join on, media or not: its status. */
-    private fun CoroutineScope.startJoinObservers(rtcCall: MatrixRtcCall, attempt: ElementCallAnalyticsReporter) = launch(start = CoroutineStart.UNDISPATCHED) {
-        observeStatus(rtcCall, attempt)
     }
 
     /**
@@ -1304,27 +1333,31 @@ internal class DefaultElementCallController(
      * Follow where the call is (feature-hq 030 C3). The core says when it is connected, from when, and when it is
      * over; a DM's ring and the end it brings included.
      */
-    private fun CoroutineScope.observeStatus(rtcCall: MatrixRtcCall, attempt: ElementCallAnalyticsReporter): Job = launch(start = CoroutineStart.UNDISPATCHED) {
-        val attemptId = _state.value?.attemptId ?: return@launch
-        val feedbackRenderer = soundEffectRenderer?.takeIf { _state.value?.callData?.hasDirectFeedback == true }
-        val feedbackStatus = feedbackRenderer?.let { MutableStateFlow<MatrixRtcCallStatus>(MatrixRtcCallStatus.Connecting) }
-        if (feedbackRenderer != null && feedbackStatus != null) {
-            launch { playDirectCallFeedback(feedbackStatus, feedbackRenderer::playFeedback) }
-            launch {
-                combine(feedbackStatus, audioDeviceController.selectedDevice) { status, device ->
-                    device.takeIf { status is MatrixRtcCallStatus.Calling && status.ring is MatrixRtcRingPhase.Ringing }
-                }.distinctUntilChanged().collectLatest { output ->
-                    if (output != null) feedbackRenderer.playRoutedRingback(output)
-                }
-            }
-        }
+    private suspend fun CoroutineScope.observeStatus(
+        rtcCall: MatrixRtcCall,
+        attempt: ElementCallAnalyticsReporter,
+        feedback: MutableStateFlow<MatrixRtcCallStatus>?,
+    ) {
+        val attemptId = _state.value?.attemptId ?: return
+        val renderer = soundEffectRenderer
+        var ringback: Job? = null
         rtcCall.status.collect { status ->
             // From the ring going out until it stops ringing, whatever stops it (030 R23).
             val isRinging = status is MatrixRtcCallStatus.Calling && status.ring is MatrixRtcRingPhase.Ringing
-            if (feedbackRenderer == null) {
+            if (feedback == null) {
                 if (isRinging) soundEffectRenderer?.startLoop(CallSoundEffect.RINGBACK) else soundEffectRenderer?.stopLoop()
+            } else if (isRinging && ringback == null) {
+                ringback = launch {
+                    audioDeviceController.selectedDevice.collectLatest { output ->
+                        if (output != null) renderer?.playRoutedRingback(output)
+                    }
+                }
+            } else if (!isRinging) {
+                // Release the player before signalling that the other end has answered.
+                ringback?.cancelAndJoin()
+                ringback = null
             }
-            feedbackStatus?.value = status
+            feedback?.value = status
             // First, before anything is torn down on an end (044 R13).
             attempt.status(status, participants = rtcCall.memberCount.value)
             when (status) {
@@ -1414,8 +1447,7 @@ internal class DefaultElementCallController(
             // after media attaches and on an upgrade, never on every platform route callback.
             observe {
                 _state.map { current ->
-                    current?.attemptId == initial.attemptId && current != null && !current.prefersVoiceLayout &&
-                        (current.callData.intent == MatrixRtcCallIntent.VIDEO || current.settledIntent == MatrixRtcCallIntent.VIDEO || current.isCameraEnabled)
+                    current != null && current.attemptId == initial.attemptId && current.usesVideoRoute
                 }.distinctUntilChanged().collect { video ->
                     if (manualRouteAttempt != initial.attemptId && this@DefaultElementCallController.call === call) {
                         audioDeviceController.preferSpeakerForVideo(video)
@@ -1490,6 +1522,9 @@ internal class DefaultElementCallController(
 
     /** One line per announced change, played or not, so a rageshake shows how often a membership lapses and returns. */
     private fun playJoinLeaveSound(sound: CallSoundEffect, memberId: String, participantCount: Int) {
+        // The peer's arrival and departure already have direct-call cues. A third participant does not.
+        val directPair = if (sound == CallSoundEffect.JOIN) participantCount <= 2 else participantCount <= 1
+        if (directPair && _state.value?.callData?.hasDirectFeedback == true) return
         val plays = joinLeaveSoundPolicy?.shouldPlay(sound, participantCount, platform.elapsedRealtimeMs()) == true
         val change = if (sound == CallSoundEffect.JOIN) "joined" else "left"
         Timber.i("ElementCall: $memberId $change, $participantCount in the call: ${if (plays) "playing" else "silent"}")
