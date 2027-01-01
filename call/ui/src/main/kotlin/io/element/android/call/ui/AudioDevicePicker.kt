@@ -127,7 +127,7 @@ private fun AudioDeviceRow(
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
-                text = device.label(),
+                text = device.label(nativePlus),
                 style = if (active) ElementCallTheme.typography.bodyMdMedium else ElementCallTheme.typography.bodyMdRegular,
                 color = if (active) colors.iconAccent else colors.textPrimary,
                 maxLines = if (nativePlus) 2 else 1,
@@ -152,7 +152,8 @@ private fun AudioDeviceRow(
  * gets its own name where it has one - "Bluetooth" alone is useless when two headsets are paired.
  */
 @Composable
-internal fun CallAudioDevice.label(): String {
+internal fun CallAudioDevice.label(nativePlus: Boolean): String {
+    if (nativePlus && type == CallAudioDeviceType.EARPIECE) return stringResource(R.string.element_call_output_earpiece_android)
     val typeName = stringResource(type.labelRes())
     return if (type.isBuiltIn || productName.isNullOrBlank()) typeName else productName!!
 }

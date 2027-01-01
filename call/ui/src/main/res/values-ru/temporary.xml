@@ -6,7 +6,16 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_dock_audio_android">Звук</string>
+    <string name="element_call_dock_camera_android">Камера</string>
+    <string name="element_call_dock_mic_android">Микрофон</string>
+    <string name="element_call_dock_more_android">Ещё</string>
+    <string name="element_call_dock_hand_android">Рука</string>
+    <string name="element_call_dock_reactions_android">Реакции</string>
+    <string name="element_call_dock_share_android">Экран</string>
+    <string name="element_call_dock_end_android">Завершить</string>
     <string name="element_call_output_active_android">Сейчас используется</string>
+    <string name="element_call_output_earpiece_android">Разговорный динамик</string>
     <string name="element_call_duration_android">Длительность: %1$s</string>
     <string name="element_call_camera_effects_android">Видеоэффекты</string>
     <string name="element_call_a11y_swap_camera_tiles_android">Поменять местами большое и маленькое видео</string>

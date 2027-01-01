@@ -467,6 +467,7 @@ class ElementCallScreenTest : RobolectricTest() {
         setContent {
             ElementCallScreen(
                 state = anElementCallScreenState(
+                    isCameraEnabled = true,
                     audioDevices = listOf(AN_EARPIECE, A_SPEAKER),
                     selectedAudioDevice = AN_EARPIECE,
                     eventSink = events,
@@ -475,8 +476,11 @@ class ElementCallScreenTest : RobolectricTest() {
         }
         waitForIdle()
         events.clear()
+        onNodeWithContentDescription(activity!!.getString(R.string.element_call_audio_output_title))
+            .assert(hasStateDescription(activity!!.getString(R.string.element_call_output_earpiece_android)))
         clickOnContentDescription(R.string.element_call_audio_output_title)
         assertNodeWithTextIsDisplayed(R.string.element_call_audio_output_title)
+        assertNodeWithTextIsDisplayed(R.string.element_call_output_earpiece_android)
         events.assertEmpty()
         clickOn(R.string.element_call_audio_device_speaker)
         events.assertSingle(ElementCallScreenEvent.SelectAudioDevice(A_SPEAKER))

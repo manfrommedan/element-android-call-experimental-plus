@@ -5,7 +5,16 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_dock_audio_android">Audio</string>
+    <string name="element_call_dock_camera_android">Camera</string>
+    <string name="element_call_dock_mic_android">Mic</string>
+    <string name="element_call_dock_more_android">More</string>
+    <string name="element_call_dock_hand_android">Hand</string>
+    <string name="element_call_dock_reactions_android">Reactions</string>
+    <string name="element_call_dock_share_android">Share</string>
+    <string name="element_call_dock_end_android">End</string>
     <string name="element_call_output_active_android">Currently in use</string>
+    <string name="element_call_output_earpiece_android">Earpiece</string>
     <string name="element_call_duration_android">Duration: %1$s</string>
     <!-- Fork-only defaults. Remove each key when it arrives from element-call/mobile.json. -->
     <string name="element_call_camera_effects_android">Video effects</string>
