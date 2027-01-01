@@ -15,12 +15,14 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * How long the call has been connected, as `mm:ss`, ticking once a second for as long as it is
- * composed.
+ * How long the call has been connected, as `mm:ss`, ticking only while visible.
  *
  * Driven from the elapsed-realtime stamp the controller took at connect rather than by counting its
  * own ticks, so a label that was off screen for a minute comes back showing the right time rather
@@ -33,14 +35,16 @@ internal fun rememberCallDuration(connectedAtElapsedMs: Long?): String {
     // Previews and screenshot tests have no clock worth reading, and a ticking value would make
     // every screenshot differ from the last.
     if (LocalInspectionMode.current) return "00:00"
-    var elapsedSeconds by remember(connectedAtElapsedMs) { mutableLongStateOf(0L) }
-    LaunchedEffect(connectedAtElapsedMs) {
-        while (true) {
-            elapsedSeconds = (SystemClock.elapsedRealtime() - connectedAtElapsedMs) / 1000
-            delay(1.seconds)
+    fun elapsed() = (SystemClock.elapsedRealtime() - connectedAtElapsedMs).coerceAtLeast(0L) / 1000
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var elapsedSeconds by remember(connectedAtElapsedMs) { mutableLongStateOf(elapsed()) }
+    LaunchedEffect(connectedAtElapsedMs, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                elapsedSeconds = elapsed()
+                delay(1.seconds)
+            }
         }
     }
-    val minutes = elapsedSeconds / 60
-    val seconds = elapsedSeconds % 60
-    return "%02d:%02d".format(minutes, seconds)
+    return remember(elapsedSeconds) { "%02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60) }
 }

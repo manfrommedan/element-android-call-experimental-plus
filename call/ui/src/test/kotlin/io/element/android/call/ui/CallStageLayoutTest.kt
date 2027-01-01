@@ -8,6 +8,7 @@
 package io.element.android.call.ui
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.dp
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 
@@ -17,6 +18,20 @@ import org.junit.Test
  * approximate them. Rules cited by ID.
  */
 class CallStageLayoutTest {
+    @Test
+    fun `video controls adapt to usable space and text scaling`() {
+        fun dock(width: Int, height: Int = 640, fontScale: Float = 1f) = videoDockLayout(width.dp, height.dp, width > height, fontScale)
+
+        assertThat(dock(360)).isEqualTo(VideoDockLayout.Labelled)
+        assertThat(dock(360 - 24)).isEqualTo(VideoDockLayout.Compact)
+        assertThat(dock(360, fontScale = 1.3f)).isEqualTo(VideoDockLayout.Compact)
+        assertThat(dock(640, 360)).isEqualTo(VideoDockLayout.Compact)
+        assertThat(dock(390, 480)).isEqualTo(VideoDockLayout.Compact)
+        assertThat(dock(304)).isEqualTo(VideoDockLayout.Compact)
+        assertThat(dock(303)).isEqualTo(VideoDockLayout.Narrow)
+        assertThat(dock(240)).isEqualTo(VideoDockLayout.Narrow)
+    }
+
     @Test
     fun `a grid tile is 4 by 3 in both orientations and every tile is the same size`() {
         for (metrics in listOf(PORTRAIT, LANDSCAPE)) {

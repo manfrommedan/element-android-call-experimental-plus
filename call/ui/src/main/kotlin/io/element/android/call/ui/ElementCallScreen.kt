@@ -33,6 +33,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,6 +45,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -55,11 +57,13 @@ import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -98,6 +102,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.PreviewParameter
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -155,7 +160,18 @@ fun ElementCallScreen(
             // The control bar floats over the bottom of the stage in both orientations (spec 003
             // R43), so the stage is told how much of its bottom the bar covers and scrolls its last
             // row clear of it (R44).
-            val bottomInset = LocalCallStageTestHooks.current?.bottomInset ?: WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
+            val nativeDock = state.isNativePlusEnabled && state.lobby == null
+            val controlInsets = if (nativeDock) {
+                WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+            } else {
+                WindowInsets.systemBarsIgnoringVisibility
+            }
+            val systemBars = controlInsets.asPaddingValues()
+            val bottomInset = LocalCallStageTestHooks.current?.bottomInset ?: if (nativeDock) {
+                systemBars.calculateBottomPadding()
+            } else {
+                WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
+            }
             // Sideways, under the preview, the lobby's controls left it a strip: they take a column at the end instead.
             val isLobbySplit = isLandscape && state.lobby != null
             val lobbyPanelWidth = minOf(LOBBY_PANEL_WIDTH, maxWidth / 2)
@@ -163,14 +179,17 @@ fun ElementCallScreen(
             val lobbyPanelShare = remember(isLandscape) { Animatable(if (isLobbySplit) 1f else 0f) }
             LaunchedEffect(isLobbySplit) { lobbyPanelShare.animateTo(if (isLobbySplit) 1f else 0f) }
             val stageWidth = maxWidth - lobbyPanelWidth * lobbyPanelShare.value
-            val showCaptions = state.isNativePlusEnabled && state.lobby == null && !isLandscape &&
-                maxWidth >= 360.dp && maxHeight >= 560.dp &&
-                LocalDensity.current.fontScale <= 1.05f
+            val availableWidth = maxWidth - systemBars.calculateLeftPadding(LayoutDirection.Ltr) - systemBars.calculateRightPadding(LayoutDirection.Ltr)
+            val dock = if (nativeDock) {
+                videoDockLayout(availableWidth, maxHeight - systemBars.calculateTopPadding() - bottomInset, isLandscape, LocalDensity.current.fontScale)
+            } else {
+                VideoDockLayout.Compact
+            }
             // The lobby's Join line sits under the bar, and the preview's frame stays clear of both (045 R9).
             val controlsClearance = when {
                 isLobbySplit -> bottomInset
                 state.lobby != null -> CONTROLS_HEIGHT + bottomInset + JOIN_SECTION_HEIGHT
-                showCaptions -> CONTROLS_HEIGHT + bottomInset + CAPTION_HEIGHT
+                dock == VideoDockLayout.Labelled -> CONTROLS_HEIGHT + bottomInset + CAPTION_HEIGHT
                 else -> CONTROLS_HEIGHT + bottomInset
             }
             // The stage has the same bounds in every arrangement, fullscreen included, and the chrome
@@ -182,7 +201,11 @@ fun ElementCallScreen(
             // linger and the rest of what the stage remembers survive rotation and fullscreen (003 R63, R66).
             // Ignoring visibility, because the status bar comes and goes with the chrome in landscape
             // (spec 014 R8) and nothing the stage is given may change with the chrome (R4).
-            val statusBarTop = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
+            val statusBarTop = if (nativeDock) {
+                systemBars.calculateTopPadding()
+            } else {
+                WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
+            }
             // Kept while the bar is not drawn, so the grid does not move under a fullscreen tile.
             var bannerHeight by remember { mutableStateOf(0.dp) }
             // Kept for the whole lobby, empty or not, so the preview never moves as people come and go (045 R9, R42).
@@ -191,6 +214,17 @@ fun ElementCallScreen(
             val density = LocalDensity.current
             // Opened by a tap on the lobby's refused microphone or its blocked Join (045 R27).
             var isMicrophoneDialogShown by remember { mutableStateOf(false) }
+            // The picker outlives the animated controls, including a change between compact and labelled layouts.
+            var showAudioPicker by remember(state.audioDevices.isEmpty(), state.isLeavingForPictureInPicture) { mutableStateOf(false) }
+            if (showAudioPicker) {
+                AudioDevicePicker(
+                    devices = state.audioDevices,
+                    nativePlus = state.isNativePlusEnabled,
+                    selectedDevice = state.selectedAudioDevice,
+                    onSelect = { state.eventSink(ElementCallScreenEvent.SelectAudioDevice(it)) },
+                    onDismiss = { showAudioPicker = false },
+                )
+            }
             val controls = @Composable { controlsModifier: Modifier ->
                 Box(
                     modifier = controlsModifier
@@ -199,7 +233,7 @@ fun ElementCallScreen(
                         .background(Brush.verticalGradient(listOf(Color.Transparent, ElementCallTheme.colors.controlsScrim))),
                 ) {
                     Column(
-                        modifier = Modifier.windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility),
+                        modifier = Modifier.windowInsetsPadding(controlInsets),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         AnimatedVisibility(visible = state.showsRaisedHandBanner, enter = fadeIn(), exit = fadeOut()) {
@@ -208,7 +242,12 @@ fun ElementCallScreen(
                                 onLower = { state.eventSink(ElementCallScreenEvent.ToggleRaisedHand) },
                             )
                         }
-                        CallControlsBar(state, onExplainMicrophone = { isMicrophoneDialogShown = true }, showCaptions = showCaptions)
+                        CallControlsBar(
+                            state = state,
+                            onExplainMicrophone = { isMicrophoneDialogShown = true },
+                            onPickAudio = { showAudioPicker = true },
+                            dock = dock,
+                        )
                         // Fades at the tap, with the bar growing its other buttons in place (045 R24).
                         var lastLobby by remember { mutableStateOf(state.lobby) }
                         state.lobby?.let { lastLobby = it }
@@ -243,7 +282,10 @@ fun ElementCallScreen(
                 )
             }
             ReportScreenReader(state.eventSink)
-            ReportScreenStopped(state.eventSink)
+            ReportScreenStopped {
+                showAudioPicker = false
+                state.eventSink(it)
+            }
             val fullscreen = state.fullscreenTile
             // One to one, the picture is the whole screen, so upright too the top bar goes with the
             // control bar; with any other count it stays (019 R30, 014 R30).
@@ -253,7 +295,6 @@ fun ElementCallScreen(
             // background of its own, and it tells nothing worth the strip it takes (014 R8, as proposed).
             // One to one upright, it leaves with the top bar.
             CallSystemBars(isStatusBarHidden = isLandscape || isFullBleed && !state.isStageChromeVisible)
-            val systemBars = WindowInsets.systemBarsIgnoringVisibility.asPaddingValues()
             val floatingInsets = FloatingInsets(
                 left = systemBars.calculateLeftPadding(LayoutDirection.Ltr),
                 top = when {
@@ -352,7 +393,7 @@ fun ElementCallScreen(
                                         .height(statusBarTop + TOP_BAR_HEIGHT + TOP_SCRIM_EXTENT)
                                         .background(Brush.verticalGradient(listOf(ElementCallTheme.colors.controlsScrim, Color.Transparent))),
                                 )
-                                CallTopBar(state, modifier = Modifier.windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility))
+                                CallTopBar(state, modifier = Modifier.windowInsetsPadding(controlInsets))
                             }
                         }
                         // The banner is not chrome: it stays, and takes the top bar's place while that is away (R3).
@@ -910,18 +951,29 @@ private fun DockControl(showCaption: Boolean, label: Int, content: @Composable (
     }
 }
 
+internal enum class VideoDockLayout { Labelled, Compact, Narrow }
+
+internal fun videoDockLayout(width: Dp, height: Dp, landscape: Boolean, fontScale: Float): VideoDockLayout = when {
+    width < BUTTON_SIZE * 5 + BUTTON_GAP * 4 + PILL_PADDING * 4 -> VideoDockLayout.Narrow
+    !landscape && width >= 360.dp && height >= 500.dp && fontScale <= 1.05f -> VideoDockLayout.Labelled
+    else -> VideoDockLayout.Compact
+}
+
 @Composable
 private fun CallControlsBar(
     state: ElementCallScreenState,
     onExplainMicrophone: () -> Unit,
     modifier: Modifier = Modifier,
-    showCaptions: Boolean = false,
+    dock: VideoDockLayout = VideoDockLayout.Compact,
+    onPickAudio: () -> Unit = {},
 ) {
+    val showCaptions = dock == VideoDockLayout.Labelled
+    val narrow = dock == VideoDockLayout.Narrow
     val shape = if (showCaptions) RoundedCornerShape(28.dp) else CircleShape
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = BAR_VERTICAL_PADDING)
+            .padding(horizontal = if (narrow) 0.dp else PILL_PADDING, vertical = BAR_VERTICAL_PADDING)
             // The bar is the pill alone, so a drag beside it reaches the stage under it.
             .wrapContentWidth(Alignment.CenterHorizontally)
             // A drag that starts on the bar does not scroll the grid it floats over (spec 003 R45):
@@ -938,14 +990,15 @@ private fun CallControlsBar(
                     Modifier.background(ElementCallTheme.colors.bgSubtleSecondary)
                 }
             )
+            .then(if (narrow) Modifier.horizontalScroll(rememberScrollState(), reverseScrolling = true) else Modifier)
             .padding(PILL_PADDING),
-        horizontalArrangement = Arrangement.spacedBy(if (showCaptions) 0.dp else BUTTON_GAP),
+        horizontalArrangement = Arrangement.spacedBy(if (dock == VideoDockLayout.Compact) BUTTON_GAP else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // While the lobby loads nothing is known to show: settings and Close alone work (045 R59).
         val isLoading = state.lobby is ElementCallLobbyState.Loading
         if (state.isNativePlusEnabled) {
-            if (state.lobby == null) DockControl(showCaptions, R.string.element_call_dock_audio_android) { AudioDeviceButton(state) }
+            if (state.lobby == null) DockControl(showCaptions, R.string.element_call_dock_audio_android) { AudioDeviceButton(state, onPickAudio) }
             DockControl(showCaptions, R.string.element_call_dock_camera_android) { CameraButton(state, isLoading) }
         }
         DockControl(showCaptions, R.string.element_call_dock_mic_android) {
@@ -971,7 +1024,7 @@ private fun CallControlsBar(
         // Absent in the lobby, the output included (design, 2026-11-25), grown in place at the tap (045 R24).
         AnimatedVisibility(visible = state.lobby == null, enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AudioDeviceButton(state)
+                AudioDeviceButton(state, onPickAudio)
                 CallBarSlotAndHangUp(state)
             }
         }
@@ -1110,8 +1163,7 @@ private fun HandRequestFailureDialog(failure: ElementCallHandRequestFailure, onD
 }
 
 @Composable
-private fun AudioDeviceButton(state: ElementCallScreenState) {
-    var isPickerVisible by remember { mutableStateOf(false) }
+private fun AudioDeviceButton(state: ElementCallScreenState, onPickAudio: () -> Unit) {
     val selectedType = state.selectedAudioDevice?.type
     val iconType = selectedType ?: when {
         state.isNativePlusEnabled && state.audioDevices.none { it.type == CallAudioDeviceType.EARPIECE } -> CallAudioDeviceType.SPEAKER
@@ -1122,7 +1174,7 @@ private fun AudioDeviceButton(state: ElementCallScreenState) {
         // opening anything - which is the question people actually have mid-call.
         onClick = {
             val other = if (state.isNativePlusEnabled) null else state.audioDevices.builtInToggleTarget(state.selectedAudioDevice)
-            if (other != null) state.eventSink(ElementCallScreenEvent.SelectAudioDevice(other)) else isPickerVisible = true
+            if (other != null) state.eventSink(ElementCallScreenEvent.SelectAudioDevice(other)) else onPickAudio()
         },
         icon = iconType.icon(state.isNativePlusEnabled),
         stateDescription = if (state.isNativePlusEnabled) state.selectedAudioDevice?.label(nativePlus = true) else null,
@@ -1132,15 +1184,6 @@ private fun AudioDeviceButton(state: ElementCallScreenState) {
         isActive = selectedType != null && selectedType != CallAudioDeviceType.EARPIECE,
         enabled = state.audioDevices.isNotEmpty(),
     )
-    if (isPickerVisible) {
-        AudioDevicePicker(
-            devices = state.audioDevices,
-            nativePlus = state.isNativePlusEnabled,
-            selectedDevice = state.selectedAudioDevice,
-            onSelect = { state.eventSink(ElementCallScreenEvent.SelectAudioDevice(it)) },
-            onDismiss = { isPickerVisible = false },
-        )
-    }
 }
 
 @Composable

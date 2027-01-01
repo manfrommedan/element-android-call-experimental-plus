@@ -464,10 +464,12 @@ class ElementCallScreenTest : RobolectricTest() {
     @Test
     fun `Native Plus opens the picker without switching between built-in outputs`() = runAndroidComposeUiTest<ComponentActivity> {
         val events = EventsRecorder<ElementCallScreenEvent>()
+        var controlsVisible by mutableStateOf(true)
         setContent {
             ElementCallScreen(
                 state = anElementCallScreenState(
                     isCameraEnabled = true,
+                    isStageChromeVisible = controlsVisible,
                     audioDevices = listOf(AN_EARPIECE, A_SPEAKER),
                     selectedAudioDevice = AN_EARPIECE,
                     eventSink = events,
@@ -479,6 +481,8 @@ class ElementCallScreenTest : RobolectricTest() {
         onNodeWithContentDescription(activity!!.getString(R.string.element_call_audio_output_title))
             .assert(hasStateDescription(activity!!.getString(R.string.element_call_output_earpiece_android)))
         clickOnContentDescription(R.string.element_call_audio_output_title)
+        controlsVisible = false
+        waitForIdle()
         assertNodeWithTextIsDisplayed(R.string.element_call_audio_output_title)
         assertNodeWithTextIsDisplayed(R.string.element_call_output_earpiece_android)
         events.assertEmpty()
