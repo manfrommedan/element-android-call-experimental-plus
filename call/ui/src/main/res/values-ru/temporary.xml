@@ -6,6 +6,9 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_voice_title_android">Голосовой звонок</string>
+    <string name="element_call_video_title_android">Видеозвонок</string>
+    <string name="element_call_waiting_for_answer_android">Ожидание ответа…</string>
     <string name="element_call_dock_audio_android">Звук</string>
     <string name="element_call_dock_camera_android">Камера</string>
     <string name="element_call_dock_mic_android">Микрофон</string>

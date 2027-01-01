@@ -5,6 +5,9 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_voice_title_android">Voice call</string>
+    <string name="element_call_video_title_android">Video call</string>
+    <string name="element_call_waiting_for_answer_android">Waiting for answer…</string>
     <string name="element_call_dock_audio_android">Audio</string>
     <string name="element_call_dock_camera_android">Camera</string>
     <string name="element_call_dock_mic_android">Mic</string>

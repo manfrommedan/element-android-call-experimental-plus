@@ -394,6 +394,12 @@ open class ElementCallScreenStatePreviewParam : PreviewParameterProvider<Element
                 audioLevels = mapOf(A_REMOTE_MEMBER_ID to MatrixRtcAudioLevel(level = 0.7f, frameCount = 100)),
                 videoFrames = mapOf(A_REMOTE_MEMBER_ID to emptyFlow()),
             ).copy(isNativePlusEnabled = true),
+            anElementCallScreenState(
+                isDm = true,
+                roomName = null,
+                isCameraEnabled = true,
+                selectedAudioDevice = A_SPEAKER,
+            ).copy(isNativePlusEnabled = true),
         )
 }
 

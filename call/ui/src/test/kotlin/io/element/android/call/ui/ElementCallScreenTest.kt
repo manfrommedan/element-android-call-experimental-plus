@@ -462,6 +462,17 @@ class ElementCallScreenTest : RobolectricTest() {
     }
 
     @Test
+    fun `Native Plus shows the call type instead of a generic connected message before tiles arrive`() = runAndroidComposeUiTest<ComponentActivity> {
+        setContent {
+            ElementCallScreen(
+                state = anElementCallScreenState(isDm = true, roomName = null, isCameraEnabled = true).copy(isNativePlusEnabled = true),
+            )
+        }
+        assertNodeWithTextIsDisplayed(R.string.element_call_video_title_android)
+        onNodeWithText(activity!!.getString(R.string.element_call_call_in_progress)).assertDoesNotExist()
+    }
+
+    @Test
     fun `Native Plus opens the picker without switching between built-in outputs`() = runAndroidComposeUiTest<ComponentActivity> {
         val events = EventsRecorder<ElementCallScreenEvent>()
         var controlsVisible by mutableStateOf(true)

@@ -663,6 +663,8 @@ private fun CallTopBar(state: ElementCallScreenState, modifier: Modifier = Modif
             modifier = Modifier.align(Alignment.CenterEnd).then(buttonBackground),
         )
         val videoTitle = state.hasVideoTitle
+        val calling = state.connection as? ElementCallConnection.Calling
+        val directHeader = videoTitle || (state.isNativePlusEnabled && calling != null && !state.isLeavingForPictureInPicture)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
@@ -671,7 +673,7 @@ private fun CallTopBar(state: ElementCallScreenState, modifier: Modifier = Modif
                 // than on what is left of it.
                 .padding(horizontal = TOP_BAR_BUTTON_ROOM)
                 .then(
-                    if (videoTitle) {
+                    if (directHeader) {
                         Modifier.callSurface(RoundedCornerShape(18.dp))
                             .padding(horizontal = 12.dp, vertical = 3.dp)
                     } else {
@@ -689,10 +691,10 @@ private fun CallTopBar(state: ElementCallScreenState, modifier: Modifier = Modif
                     VoiceMeter(peer.backdropLevel(true, state.audioLevels[peer.memberId]?.level)?.voiceIntensity() ?: 0f)
                 }
                 Text(
-                    text = state.roomName ?: state.spotlightTile?.displayName ?: "",
+                    text = state.headerTitle(),
                     modifier = if (showCount) Modifier.weight(1f, fill = false) else Modifier,
-                    style = if (videoTitle) ElementCallTheme.typography.bodyMdMedium else ElementCallTheme.typography.bodyLgMedium,
-                    color = if (videoTitle) ElementCallTheme.colors.onOverlay else ElementCallTheme.colors.textPrimary,
+                    style = if (directHeader) ElementCallTheme.typography.bodyMdMedium else ElementCallTheme.typography.bodyLgMedium,
+                    color = if (directHeader) ElementCallTheme.colors.onOverlay else ElementCallTheme.colors.textPrimary,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -700,8 +702,8 @@ private fun CallTopBar(state: ElementCallScreenState, modifier: Modifier = Modif
                 if (showCount) MemberCountPill(state.memberCount)
             }
             if (videoTitle) DurationAndOutput(state, compact = true)
-            if (state.connection is ElementCallConnection.Calling && (!state.isNativePlusEnabled || state.tiles.isNotEmpty())) {
-                CallingLabel(isAudioCall = state.isAudioCall)
+            if (calling != null) {
+                CallingLabel(isAudioCall = state.isAudioCall, waitingForAnswer = state.isNativePlusEnabled && calling.isRinging)
             }
             // From the lobby our tile is already on the stage, so the joining state is said here, not by a placeholder (045 R23).
             if (state.isJoiningFromLobby) {
@@ -715,9 +717,18 @@ private fun CallTopBar(state: ElementCallScreenState, modifier: Modifier = Modif
     }
 }
 
+@Composable
+private fun ElementCallScreenState.headerTitle(): String {
+    if (!isNativePlusEnabled || !isDm) return roomName ?: spotlightTile?.displayName.orEmpty()
+    // The local preview may be the only tile before the remote member arrives.
+    return roomName?.takeIf(String::isNotBlank)
+        ?: tiles.firstOrNull { !it.isLocal && !it.isScreenShare }?.displayName?.takeIf(String::isNotBlank)
+        ?: stringResource(if (isAudioCall && !isCameraEnabled) R.string.element_call_voice_title_android else R.string.element_call_video_title_android)
+}
+
 /** "Calling…" with the call's type, under the room's name while a DM call rings (030 R14). */
 @Composable
-private fun CallingLabel(isAudioCall: Boolean) {
+private fun CallingLabel(isAudioCall: Boolean, waitingForAnswer: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(
             imageVector = if (isAudioCall) ElementCallTheme.icons.voiceCall else ElementCallTheme.icons.cameraOn,
@@ -726,9 +737,11 @@ private fun CallingLabel(isAudioCall: Boolean) {
             modifier = Modifier.size(16.dp),
         )
         Text(
-            text = stringResource(R.string.element_call_calling),
+            text = stringResource(if (waitingForAnswer) R.string.element_call_waiting_for_answer_android else R.string.element_call_calling),
             style = ElementCallTheme.typography.bodySmRegular,
             color = ElementCallTheme.colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 4.dp),
         )
     }
@@ -768,11 +781,15 @@ private fun DurationAndOutput(state: ElementCallScreenState, compact: Boolean, m
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = rememberCallDuration(state.connectedAtElapsedMs),
-            style = if (compact) ElementCallTheme.typography.bodySmMedium else ElementCallTheme.typography.bodyMdMedium,
-            color = ElementCallTheme.colors.onOverlay,
-        )
+        if (state.connectedAtElapsedMs != null) {
+            if (compact) Spacer(Modifier.size(6.dp).background(ElementCallTheme.colors.iconAccent, CircleShape))
+            Text(
+                text = rememberCallDuration(state.connectedAtElapsedMs),
+                style = if (compact) ElementCallTheme.typography.bodySmMedium else ElementCallTheme.typography.bodyMdMedium,
+                color = ElementCallTheme.colors.onOverlay,
+                maxLines = 1,
+            )
+        }
         if (route != null) {
             Icon(route.type.icon(nativePlus = true), contentDescription = null, tint = ElementCallTheme.colors.onOverlay, modifier = Modifier.size(16.dp))
             Text(
@@ -853,12 +870,16 @@ private fun ScreenShareBanner(state: ElementCallScreenState, modifier: Modifier 
 private fun ConnectingPlaceholder(state: ElementCallScreenState) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (state.isNativePlusEnabled && !state.isLeavingForPictureInPicture) {
-            val waiting = when (state.connection) {
-                is ElementCallConnection.Calling, ElementCallConnection.Joining, ElementCallConnection.ConnectingMedia -> true
+            val showEmblem = when (state.connection) {
+                is ElementCallConnection.Calling,
+                ElementCallConnection.Connected,
+                ElementCallConnection.RequestingPermission,
+                ElementCallConnection.Joining,
+                ElementCallConnection.ConnectingMedia -> true
                 else -> false
             }
             CallTileBackdrop(userId = null, waiting = false)
-            if (waiting || state.connection == ElementCallConnection.RequestingPermission) {
+            if (showEmblem) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -880,12 +901,15 @@ private fun ConnectingPlaceholder(state: ElementCallScreenState) {
                             modifier = Modifier.size(36.dp),
                         )
                     }
-                    Text(
-                        text = state.connection.label(),
-                        style = ElementCallTheme.typography.bodyLgMedium,
-                        color = ElementCallTheme.colors.onOverlay,
-                        modifier = Modifier.background(ElementCallTheme.colors.overlayScrim, CircleShape).padding(horizontal = 16.dp, vertical = 7.dp),
-                    )
+                    // The header already carries the ringing state or the live duration.
+                    if (state.connection !is ElementCallConnection.Calling && state.connection != ElementCallConnection.Connected) {
+                        Text(
+                            text = state.connection.label(),
+                            style = ElementCallTheme.typography.bodyLgMedium,
+                            color = ElementCallTheme.colors.onOverlay,
+                            modifier = Modifier.background(ElementCallTheme.colors.overlayScrim, CircleShape).padding(horizontal = 16.dp, vertical = 7.dp),
+                        )
+                    }
                 }
                 return@Box
             }
