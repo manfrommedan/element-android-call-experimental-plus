@@ -29,6 +29,17 @@ internal val ElementCallScreenState.showsGroupCountInTitle: Boolean
     get() = isNativePlusEnabled && !isDm && memberCount > 0 && connection == ElementCallConnection.Connected &&
         !isLeavingForPictureInPicture && isStageChromeVisible
 
+/** The host supplies the outgoing portrait; the stage takes over when the remote tile arrives. */
+internal val ElementCallScreenState.canShowDialling: Boolean
+    get() {
+        if (!isNativePlusEnabled || !isDm || memberCount > 2 || isLeavingForPictureInPicture || lobby != null || isScreenSharing) return false
+        return when (connection) {
+            ElementCallConnection.RequestingPermission, ElementCallConnection.Joining, is ElementCallConnection.Calling -> true
+            ElementCallConnection.ConnectingMedia -> tiles.none { !it.isLocal && it.ring == null }
+            else -> false
+        }
+    }
+
 internal enum class IncomingMedia { Waiting, WaitingAudio, WaitingVideo, Interrupted, AudioStalled, VideoStalled, BothOff, Received }
 
 /** Transport counters prove reception, not delivery of our own microphone to the peer. */

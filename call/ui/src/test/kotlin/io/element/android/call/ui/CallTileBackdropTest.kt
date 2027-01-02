@@ -29,6 +29,29 @@ class CallTileBackdropTest {
     )
 
     @Test
+    fun `direct dialling survives empty stage and self view but yields to remote media`() {
+        val initial = anElementCallScreenState(isDm = true, memberCount = 1).copy(
+            connection = ElementCallConnection.RequestingPermission,
+            tiles = persistentListOf(),
+            isNativePlusEnabled = true,
+        )
+        val preview = initial.copy(connection = ElementCallConnection.Joining, tiles = persistentListOf(tile.copy(isLocal = true)))
+        val calling = preview.copy(connection = ElementCallConnection.Calling(null, false))
+        val ringing = calling.copy(connection = ElementCallConnection.Calling(tile.userId, true), tiles = persistentListOf(tile.copy(ring = CallRing.CALLING)))
+        val connecting = preview.copy(connection = ElementCallConnection.ConnectingMedia)
+        listOf(initial, preview, calling, ringing, connecting).forEach { assertThat(it.canShowDialling).isTrue() }
+        listOf(
+            initial.copy(isNativePlusEnabled = false),
+            initial.copy(isDm = false),
+            ringing.copy(isLeavingForPictureInPicture = true),
+            ringing.copy(isScreenSharing = true),
+            connecting.copy(tiles = persistentListOf(tile)),
+            connecting.copy(connection = ElementCallConnection.Connected),
+            connecting.copy(connection = ElementCallConnection.Ended),
+        ).forEach { assertThat(it.canShowDialling).isFalse() }
+    }
+
+    @Test
     fun `only incoming audio packets or decoded remote video establish reception`() {
         val mic = MatrixRtcStreamRef(tile.memberId, MatrixRtcStreamKind.MICROPHONE)
         val camera = MatrixRtcStreamRef(tile.memberId, MatrixRtcStreamKind.CAMERA)

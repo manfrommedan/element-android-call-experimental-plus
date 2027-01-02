@@ -308,7 +308,10 @@ fun ElementCallScreen(
             val fullscreen = state.fullscreenTile
             // One to one, the picture is the whole screen, so upright too the top bar goes with the
             // control bar; with any other count it stays (019 R30, 014 R30).
-            val isFullBleed = SmallCallLayout.isFullBleed(state.tiles)
+            // Dialling starts before either tile exists. Keep one backdrop mounted while
+            // the self-view and the ringing callee arrive independently.
+            val dialling = state.diallingContent
+            val isFullBleed = dialling != null || SmallCallLayout.isFullBleed(state.tiles)
             val isTopBarHideable = isLandscape || isFullBleed
             // Held sideways the status bar stays away, chrome or not: over the picture it has no
             // background of its own, and it tells nothing worth the strip it takes (014 R8, as proposed).
@@ -333,8 +336,9 @@ fun ElementCallScreen(
             )
 
             Box(modifier = Modifier.fillMaxSize()) {
+                dialling?.invoke()
                 if (state.tiles.isEmpty()) {
-                    ConnectingPlaceholder(state)
+                    if (dialling == null) ConnectingPlaceholder(state)
                 } else {
                     ReportStageOrientation(isLandscape = isLandscape, eventSink = state.eventSink)
                     // Across the panel too, or the stage's edge would cut it.
@@ -347,7 +351,7 @@ fun ElementCallScreen(
                         fullscreenTop = statusBarTop,
                         floatingInsets = floatingInsets,
                         modifier = Modifier.fillMaxHeight().width(stageWidth),
-                        drawsGlow = !isGlowShared,
+                        drawsGlow = !isGlowShared && dialling == null,
                     )
                 }
                 // All the chrome, gone at once rather than slid away when the system is about to shrink the
@@ -705,7 +709,7 @@ private fun CallTopBar(state: ElementCallScreenState, inspect: Modifier, modifie
             return@Box
         }
         val calling = state.connection as? ElementCallConnection.Calling
-        if (direct && calling != null && ElementCallTheme.style.ringingContent != null && state.tiles.any { it.ring == CallRing.CALLING }) {
+        if (state.diallingContent != null) {
             Row(
                 modifier = Modifier.align(Alignment.Center).padding(horizontal = TOP_BAR_BUTTON_ROOM)
                     .height(48.dp).clickable(enabled = state.audioDevices.isNotEmpty(), onClick = onPickAudio),
@@ -792,11 +796,17 @@ private fun VideoIdentity(state: ElementCallScreenState, modifier: Modifier) {
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (peer != null && LocalConfiguration.current.screenWidthDp >= 320 && LocalDensity.current.fontScale <= 1.5f) {
-            val ring = if (speaking) colors.borderSpeakingAvatar else remember(colors.onOverlay) { SolidColor(colors.onOverlay.copy(alpha = 0.24f)) }
+            val halo = ElementCallTheme.style.avatarHalo
             Box(
-                modifier = Modifier.size(36.dp).border(1.5.dp, ring, CircleShape).clearAndSetSemantics {},
+                modifier = Modifier.size(40.dp).clearAndSetSemantics {},
                 contentAlignment = Alignment.Center,
             ) {
+                if (halo != null) {
+                    halo(30.dp, peer.backdropLevel(true, state.audioLevels[peer.memberId]?.level) ?: 0f)
+                } else {
+                    val ring = if (speaking) colors.borderSpeakingAvatar else remember(colors.onOverlay) { SolidColor(colors.onOverlay.copy(alpha = 0.24f)) }
+                    Spacer(Modifier.size(36.dp).border(1.5.dp, ring, CircleShape))
+                }
                 ElementCallAvatar(peer.userId, peer.roomMember, 30.dp)
             }
         }
@@ -855,6 +865,9 @@ private fun CallingLabel(isAudioCall: Boolean, waitingForAnswer: Boolean) {
         )
     }
 }
+
+internal val ElementCallScreenState.diallingContent: (@Composable () -> Unit)?
+    @Composable get() = if (canShowDialling) ElementCallTheme.style.ringingContent else null
 
 private val ElementCallScreenState.hasVideoTitle: Boolean
     get() = isNativePlusEnabled && isDm && memberCount <= 2 && connection == ElementCallConnection.Connected && !isLeavingForPictureInPicture

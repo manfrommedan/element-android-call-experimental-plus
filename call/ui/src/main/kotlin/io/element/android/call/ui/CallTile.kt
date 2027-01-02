@@ -185,6 +185,11 @@ internal fun StageCallTile(
             CallTileAppearance.FullBleed -> if (backdropLevel != null) 112.dp else ElementCallAvatarSize.Spotlight
             else -> ElementCallAvatarSize.Spotlight
         }
+        val portraitHalo = if (backdropLevel != null && !tile.isLocal && appearance == CallTileAppearance.FullBleed) {
+            ElementCallTheme.style.avatarHalo
+        } else {
+            null
+        }
         if (videoFrames != null) {
             // Only cover a newly created renderer. Visibility, PiP and flow changes do not re-arm its first-frame callback.
             val firstFrame = remember { if (backdropLevel != null) mutableStateOf(false) else null }
@@ -213,6 +218,7 @@ internal fun StageCallTile(
                         contentAlignment = Alignment.Center,
                     ) {
                         CallTileBackdrop(tile.userId.value, waiting = false)
+                        portraitHalo?.invoke(avatarSize, 0f)
                         Box(Modifier.offset(y = -avatarRaise)) {
                             ElementCallAvatar(tile.userId, tile.roomMember, avatarSize)
                         }
@@ -229,7 +235,9 @@ internal fun StageCallTile(
             }
             Box(modifier = Modifier.fillMaxSize().offset(y = -avatarRaise), contentAlignment = Alignment.Center) {
                 // One to one, the picture fills the screen and has no edge for the speaking ring.
-                if (backdropLevel != null) {
+                if (portraitHalo != null) {
+                    portraitHalo(avatarSize, backdropLevel ?: 0f)
+                } else if (backdropLevel != null) {
                     if (!rememberReduceMotion()) TileVoiceHalo(avatarSize, backdropLevel, expanded = appearance == CallTileAppearance.FullBleed)
                 } else if (appearance == CallTileAppearance.FullBleed) {
                     SpeakingPulses(isSpeaking = tile.isActiveSpeaker, avatarSize = ElementCallAvatarSize.Spotlight)

@@ -31,6 +31,8 @@ data class ElementCallStyle(
     val avatar: @Composable (ElementCallAvatarData, Dp) -> Unit,
     /** Optional host identity and background behind the live self-view while a direct call rings. */
     val ringingContent: (@Composable () -> Unit)? = null,
+    /** Drawn behind a direct call portrait, at rest or following the participant's voice. */
+    val avatarHalo: (@Composable (size: Dp, level: Float) -> Unit)? = null,
 )
 
 /**

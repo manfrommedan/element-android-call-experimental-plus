@@ -79,7 +79,6 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -411,12 +410,18 @@ internal fun CallStage(
         // scrolled into reach is already in the call and appears in place, at full opacity; only a
         // tile that has just joined fades in (R38, R49: never a blank while scrolling).
         val knownIds = remember { state.tiles.mapTo(mutableSetOf()) { it.tileId } }
-        LaunchedEffect(state.tiles) {
+        // Keep the ringing slot for layout, but the host already draws its portrait.
+        // Do not register a hidden tile as a leaver or it will flash at pickup.
+        val hosted = state.diallingContent != null
+        val drawnTiles = remember(state.tiles, hosted) {
+            if (hosted) state.tiles.filterNot { it.ring == CallRing.CALLING } else state.tiles
+        }
+        LaunchedEffect(state.tiles, hosted) {
             state.tiles.mapTo(knownIds) { it.tileId }
             val present = state.tiles.map { it.tileId }.toSet()
             lastTiles.value.forEach { tile -> if (tile.tileId !in present) leavers[tile.tileId] = tile }
             present.forEach { leavers.remove(it) }
-            lastTiles.value = state.tiles
+            lastTiles.value = drawnTiles
         }
 
         // Hidden tiles that have finished fading out, and the ones hidden before they were ever shown.
@@ -565,7 +570,7 @@ internal fun CallStage(
                 }
                 .background(ElementCallTheme.colors.bgCanvas),
         )
-        state.tiles.forEach { tile ->
+        drawnTiles.forEach { tile ->
             // Our own tile hidden by the layout fades out where it was, on its last frame, in the same place so it keeps
             // its picture; shown again it is there at once (030 R17).
             val isFadingOut = tile.isLocal && tile.tileId in hiddenIds && tile.tileId !in fadedOut
@@ -640,14 +645,6 @@ internal fun CallStage(
                 ) {
                     if (lobby != null) {
                         CallLobbyPreviewOverlay(lobby = lobby)
-                    }
-                    if (isFloating && toggleFloatingVideo != null) {
-                        CameraTileButton(
-                            icon = ImageVector.vectorResource(R.drawable.ic_element_call_swap_video),
-                            description = stringResource(R.string.element_call_a11y_swap_camera_tiles_android),
-                            onClick = swapVideo,
-                            modifier = Modifier.align(Alignment.TopStart),
-                        )
                     }
                     if (showsSwitch) {
                         val isFullBleed = state.isNativePlusEnabled && slot.appearance == CallTileAppearance.FullBleed
