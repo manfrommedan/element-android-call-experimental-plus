@@ -35,7 +35,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -65,7 +64,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -90,7 +88,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -209,6 +209,7 @@ fun ElementCallScreen(
             val controlsClearance = when {
                 isLobbySplit -> bottomInset
                 state.lobby != null -> CONTROLS_HEIGHT + bottomInset + JOIN_SECTION_HEIGHT
+                dock == VideoDockLayout.Narrow -> CONTROLS_HEIGHT + bottomInset + BUTTON_SIZE + BUTTON_GAP
                 dock.labelled -> CONTROLS_HEIGHT + bottomInset + CAPTION_HEIGHT
                 else -> CONTROLS_HEIGHT + bottomInset
             } + if (showLocalAudio) LOCAL_AUDIO_HEIGHT else 0.dp
@@ -262,7 +263,7 @@ fun ElementCallScreen(
                                 onLower = { state.eventSink(ElementCallScreenEvent.ToggleRaisedHand) },
                             )
                         }
-                        if (showLocalAudio && (!state.isCameraEnabled || state.isMicrophoneMuted || state.microphoneCaptureFailed)) {
+                        if (showLocalAudio) {
                             LocalAudioStatus(state, compact = compactAudio)
                         }
                         CallControlsBar(
@@ -700,8 +701,7 @@ private fun CallTopBar(state: ElementCallScreenState, inspect: Modifier, modifie
             state = state,
             modifier = Modifier.align(Alignment.CenterEnd).then(buttonBackground),
         )
-        val videoTitle = state.hasVideoTitle
-        if (videoTitle) {
+        if (state.hasVideoTitle) {
             VideoIdentity(
                 state = state,
                 modifier = Modifier.align(Alignment.Center).padding(horizontal = TOP_BAR_BUTTON_ROOM).then(inspect),
@@ -762,14 +762,17 @@ private fun CallTopBar(state: ElementCallScreenState, inspect: Modifier, modifie
 private fun VideoIdentity(state: ElementCallScreenState, modifier: Modifier) {
     val peer = state.tiles.firstOrNull { !it.isLocal && !it.isScreenShare && it.ring == null }
     val colors = ElementCallTheme.colors
+    val inlineDetails = state.inlineVideoDetails
+    val speaking = peer != null && peer.isActiveSpeaker && peer.hasDetail && !peer.isMuted && !peer.isMediaInterrupted
     Row(
         modifier = modifier.width(288.dp).height(48.dp).callSurface(CircleShape).padding(start = 6.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (peer != null && LocalConfiguration.current.screenWidthDp >= 320) {
+        if (peer != null && LocalConfiguration.current.screenWidthDp >= 320 && LocalDensity.current.fontScale <= 1.5f) {
+            val ring = if (speaking) colors.borderSpeakingAvatar else remember(colors.onOverlay) { SolidColor(colors.onOverlay.copy(alpha = 0.24f)) }
             Box(
-                modifier = Modifier.size(36.dp).border(1.5.dp, colors.borderSpeakingAvatar, CircleShape).clearAndSetSemantics {},
+                modifier = Modifier.size(36.dp).border(1.5.dp, ring, CircleShape).clearAndSetSemantics {},
                 contentAlignment = Alignment.Center,
             ) {
                 ElementCallAvatar(peer.userId, peer.roomMember, 30.dp)
@@ -781,7 +784,7 @@ private fun VideoIdentity(state: ElementCallScreenState, modifier: Modifier) {
                     state.headerTitle(),
                     modifier = Modifier.weight(1f, fill = false),
                     color = colors.onOverlay,
-                    style = ElementCallTheme.typography.bodyMdMedium,
+                    style = if (LocalDensity.current.fontScale > 1.5f) ElementCallTheme.typography.bodySmMedium else ElementCallTheme.typography.bodyMdMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -796,7 +799,7 @@ private fun VideoIdentity(state: ElementCallScreenState, modifier: Modifier) {
                     VoiceMeter(peer.backdropLevel(true, state.audioLevels[peer.memberId]?.level)?.voiceIntensity() ?: 0f)
                 }
             }
-            DurationAndOutput(state, compact = true)
+            if (inlineDetails) DurationAndOutput(state, compact = true)
         }
     }
 }
@@ -832,8 +835,10 @@ private fun CallingLabel(isAudioCall: Boolean, waitingForAnswer: Boolean) {
 }
 
 private val ElementCallScreenState.hasVideoTitle: Boolean
-    @Composable get() = isNativePlusEnabled && isDm && memberCount <= 2 && connection == ElementCallConnection.Connected &&
-        !isLeavingForPictureInPicture && LocalDensity.current.fontScale <= 1.05f
+    get() = isNativePlusEnabled && isDm && memberCount <= 2 && connection == ElementCallConnection.Connected && !isLeavingForPictureInPicture
+
+private val ElementCallScreenState.inlineVideoDetails: Boolean
+    @Composable get() = hasVideoTitle && LocalDensity.current.fontScale <= 1.05f && LocalConfiguration.current.screenWidthDp >= 360
 
 /**
  * How long the call has run, over the top of the stage.
@@ -844,10 +849,10 @@ private val ElementCallScreenState.hasVideoTitle: Boolean
 @Composable
 private fun CallDurationLabel(state: ElementCallScreenState, modifier: Modifier = Modifier) {
     val isConnected = state.connection is ElementCallConnection.Connected
-    if (!state.isDm || !isConnected || state.hasVideoTitle) return
+    if (!state.isDm || !isConnected || state.inlineVideoDetails) return
     DurationAndOutput(
         state = state,
-        compact = false,
+        compact = state.hasVideoTitle,
         modifier = modifier
             .clip(RoundedCornerShape(percent = 50))
             .background(ElementCallTheme.colors.overlayScrim)
@@ -912,22 +917,30 @@ private fun ReceptionBars(state: ElementCallScreenState) {
     val bars = receptionBars(loss)
     val colors = ElementCallTheme.colors
     if (bars == null || loss == null) {
-        Spacer(Modifier.size(6.dp).background(colors.sharingAccent, CircleShape))
+        Spacer(Modifier.size(6.dp).background(colors.onOverlay.copy(alpha = 0.45f), CircleShape))
         return
     }
     val description = stringResource(R.string.element_call_audio_loss_android, loss)
     Row(
         modifier = Modifier.clearAndSetSemantics { contentDescription = description },
         horizontalArrangement = Arrangement.spacedBy(1.dp),
-        verticalAlignment = Alignment.Bottom,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        repeat(4) { index ->
-            val color = when {
-                index >= bars -> colors.onOverlay.copy(alpha = 0.26f)
-                bars <= 2 -> colors.iconCritical
-                else -> colors.sharingAccent
+        Text(
+            stringResource(R.string.element_call_dock_audio_android),
+            style = ElementCallTheme.typography.bodyXsMedium,
+            color = colors.onOverlay,
+            maxLines = 1,
+        )
+        Row(Modifier.padding(start = 3.dp), horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.Bottom) {
+            repeat(4) { index ->
+                val color = when {
+                    index >= bars -> colors.onOverlay.copy(alpha = 0.26f)
+                    bars <= 2 -> colors.iconCritical
+                    else -> colors.sharingAccent
+                }
+                Spacer(Modifier.size(width = 3.dp, height = (4 + index * 3).dp).background(color, CircleShape))
             }
-            Spacer(Modifier.size(width = 3.dp, height = (4 + index * 3).dp).background(color, CircleShape))
         }
     }
 }
@@ -965,7 +978,7 @@ private fun DurationAndOutput(state: ElementCallScreenState, compact: Boolean, m
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (state.connectedAtElapsedMs != null) {
-            if (compact) ReceptionBars(state)
+            if (compact && LocalDensity.current.fontScale <= 1.5f) ReceptionBars(state)
             Text(
                 text = rememberCallDuration(state.connectedAtElapsedMs),
                 style = if (compact) ElementCallTheme.typography.bodySmMedium else ElementCallTheme.typography.bodyMdMedium,
@@ -1170,16 +1183,12 @@ private fun LocalAudioStatus(state: ElementCallScreenState, compact: Boolean) {
                 modifier = Modifier.size(16.dp),
             )
         }
-        if (!compact && !muted && sample != null && !rememberReduceMotion()) {
-            VoiceMeter(sample.level.voiceIntensity())
-        } else {
-            Icon(
-                if (muted) ElementCallTheme.icons.microphoneOff else ElementCallTheme.icons.microphoneOn,
-                contentDescription = if (compact) label else null,
-                tint = if (muted) ElementCallTheme.colors.iconCritical else ElementCallTheme.colors.onOverlay,
-                modifier = Modifier.size(16.dp),
-            )
-        }
+        Icon(
+            if (muted) ElementCallTheme.icons.microphoneOff else ElementCallTheme.icons.microphoneOn,
+            contentDescription = if (compact) label else null,
+            tint = if (muted) ElementCallTheme.colors.iconCritical else ElementCallTheme.colors.onOverlay,
+            modifier = Modifier.size(16.dp),
+        )
         if (compact) return@Row
         Text(
             text = label,
@@ -1217,11 +1226,17 @@ private fun DockCaption(label: Int) {
     }
 }
 
-internal enum class VideoDockLayout(val labelled: Boolean) {
-    Wide(true),
-    Labelled(true),
-    Compact(false),
-    Narrow(false),
+internal enum class VideoDockLayout(val labelled: Boolean, val spacing: Dp) {
+    Wide(true, 12.dp),
+    Labelled(true, 0.dp),
+    Compact(false, 6.dp),
+    Narrow(false, 8.dp);
+
+    val endWidth: Dp get() = if (labelled) 72.dp else 56.dp
+    val margin: Dp get() = 2.dp
+    val panelGap: Dp get() = if (this == Wide) 16.dp else 8.dp
+    val panelPadding: Dp get() = PILL_PADDING
+    val cellWidth: Dp get() = if (labelled) DOCK_CELL else BUTTON_SIZE
 }
 
 private val LocalVideoDock = staticCompositionLocalOf { false }
@@ -1303,46 +1318,66 @@ private fun VideoDock(
     val wide = dock == VideoDockLayout.Wide
     val labelled = dock.labelled
     val shape = RoundedCornerShape(if (labelled) 30.dp else 24.dp)
-    val spacing = when {
-        wide -> 12.dp
-        labelled -> 0.dp
-        else -> 6.dp
-    }
-    // At 360dp: 4dp margins, 272dp controls, 8dp gap, 72dp end button.
-    // Only the controls can scroll; the end button stays reachable on a split screen.
+    val narrow = dock == VideoDockLayout.Narrow
+    val panel = Modifier.callSurface(shape).padding(dock.panelPadding)
+    val spacing = Arrangement.spacedBy(dock.spacing)
+    val audio = @Composable { DockControl(labelled, R.string.element_call_dock_audio_android) { AudioDeviceButton(state, onPickAudio) } }
+    val camera = @Composable { DockControl(labelled, R.string.element_call_dock_camera_android) { CameraButton(state, isLoading = false) } }
+    val microphone = @Composable { DockControl(labelled, R.string.element_call_dock_mic_android) { MicrophoneButton(state, false, onExplainMicrophone) } }
+    val extra = @Composable { OptionalCallSlot(state, leadingGap = false, showCaptions = labelled) }
     Row(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = BAR_VERTICAL_PADDING)
+        modifier = modifier.fillMaxWidth().padding(horizontal = dock.margin, vertical = BAR_VERTICAL_PADDING)
             .wrapContentWidth(Alignment.CenterHorizontally)
             .scrollable(rememberScrollableState { it }, Orientation.Vertical),
-        horizontalArrangement = Arrangement.spacedBy(if (wide) 16.dp else 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(dock.panelGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.weight(1f, fill = false).callSurface(shape).clip(shape)
-                .then(if (dock == VideoDockLayout.Narrow) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
-                .padding(PILL_PADDING),
-            horizontalArrangement = Arrangement.spacedBy(spacing),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CompositionLocalProvider(LocalVideoDock provides true) {
-                DockControl(labelled, R.string.element_call_dock_audio_android) { AudioDeviceButton(state, onPickAudio) }
-                DockControl(labelled, R.string.element_call_dock_camera_android) { CameraButton(state, isLoading = false) }
-                DockControl(labelled, R.string.element_call_dock_mic_android) { MicrophoneButton(state, false, onExplainMicrophone) }
-                OptionalCallSlot(state, leadingGap = false, showCaptions = labelled)
+        CompositionLocalProvider(LocalVideoDock provides true) {
+            when {
+                narrow -> Column(panel, verticalArrangement = Arrangement.spacedBy(BUTTON_GAP)) {
+                    Row(horizontalArrangement = spacing) {
+                        audio()
+                        extra()
+                    }
+                    Row(horizontalArrangement = spacing) {
+                        camera()
+                        microphone()
+                    }
+                }
+                wide -> {
+                    Row(panel, horizontalArrangement = spacing) {
+                        camera()
+                        microphone()
+                    }
+                    Row(panel, horizontalArrangement = spacing) {
+                        audio()
+                        extra()
+                    }
+                }
+                else -> Row(panel, horizontalArrangement = spacing) {
+                    audio()
+                    camera()
+                    microphone()
+                    extra()
+                }
             }
         }
-        VideoEndButton(state, labelled, shape)
+        VideoEndButton(state, dock, shape)
     }
 }
 
+internal fun hangUpFill(color: Color): Color = lerp(color, Color.Black, 0.18f)
+
 @Composable
-private fun VideoEndButton(state: ElementCallScreenState, labelled: Boolean, shape: RoundedCornerShape) {
+private fun VideoEndButton(state: ElementCallScreenState, dock: VideoDockLayout, shape: RoundedCornerShape) {
     val colors = ElementCallTheme.colors
-    val fill = remember(colors) { Brush.verticalGradient(listOf(colors.hangUp, colors.hangUp.copy(alpha = 0.83f))) }
+    val fill = remember(colors.hangUp) {
+        Brush.verticalGradient(listOf(hangUpFill(colors.hangUp), lerp(colors.hangUp, Color.Black, 0.32f)))
+    }
     val description = stringResource(R.string.element_call_a11y_hang_up)
     Column(
         modifier = Modifier
-            .size(width = if (labelled) 72.dp else 60.dp, height = BUTTON_SIZE + PILL_PADDING * 2 + if (labelled) CAPTION_HEIGHT else 0.dp)
+            .size(width = dock.endWidth, height = BUTTON_SIZE + PILL_PADDING * 2 + if (dock.labelled) CAPTION_HEIGHT else 0.dp)
             .shadow(6.dp, shape).background(fill).border(1.dp, colors.onOverlay.copy(alpha = 0.28f), shape)
             .clickable(role = Role.Button) { state.eventSink(ElementCallScreenEvent.HangUp) },
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1351,7 +1386,7 @@ private fun VideoEndButton(state: ElementCallScreenState, labelled: Boolean, sha
         Box(Modifier.size(BUTTON_SIZE), contentAlignment = Alignment.Center) {
             Icon(ElementCallTheme.icons.endCall, contentDescription = description, modifier = Modifier.size(28.dp), tint = colors.onOverlay)
         }
-        if (labelled) DockCaption(R.string.element_call_dock_end_android)
+        if (dock.labelled) DockCaption(R.string.element_call_dock_end_android)
     }
 }
 
@@ -1359,7 +1394,7 @@ private fun VideoEndButton(state: ElementCallScreenState, labelled: Boolean, sha
 private fun MicrophoneButton(state: ElementCallScreenState, isLoading: Boolean, onExplainMicrophone: () -> Unit) {
     val view = LocalView.current
     val refused = (state.lobby as? ElementCallLobbyState.Ready)?.joinUnavailableReason == ElementCallLobbyJoinBlock.MICROPHONE_REFUSED
-    val meter = if (LocalVideoDock.current && state.isCameraEnabled && !state.isMicrophoneMuted && !state.microphoneCaptureFailed &&
+    val meter = if (LocalVideoDock.current && !state.isMicrophoneMuted && !state.microphoneCaptureFailed &&
         state.connection == ElementCallConnection.Connected && !rememberReduceMotion()
     ) {
         state.tiles.firstOrNull { it.isLocal && !it.isScreenShare }?.let { state.audioLevels[it.memberId]?.level?.voiceIntensity() }
