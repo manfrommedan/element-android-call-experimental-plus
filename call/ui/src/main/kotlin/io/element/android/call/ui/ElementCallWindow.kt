@@ -30,6 +30,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -50,6 +53,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -65,6 +69,7 @@ import io.element.android.call.api.rtc.MatrixRtcCallIntent
 import io.element.android.call.api.rtc.MatrixRtcDetailWindow
 import io.element.android.call.api.rtc.MatrixRtcScreenCaptureToken
 import io.element.android.call.api.rtc.MatrixRtcVideoConstraints
+import io.element.android.call.ui.theme.ElementCallTheme
 import io.element.android.call.ui.util.KeepScreenOn
 import timber.log.Timber
 
@@ -226,13 +231,16 @@ private fun CallScreenWindow(
 ) {
     // A replacement lobby must not inherit the previous call's ActivityResult launchers.
     val permissions = key(current.attemptId) { rememberCallPermissions(controller = controller, current = current) }
-    val navigator = remember(permissions) {
+    var confirmCamera by remember(current.attemptId, current.isMaximized) { mutableStateOf(false) }
+    val navigator = remember(permissions, current.isMaximized) {
         object : ElementCallNavigator {
             override fun close() = onClose()
 
             override fun minimize() = onMinimize()
 
-            override fun requestCameraPermission() = permissions.requestCamera()
+            override fun requestCameraPermission() {
+                if (current.callData.startVideoMuted) confirmCamera = true else permissions.requestCamera()
+            }
 
             override fun openAppSettings() = onOpenAppSettings()
 
@@ -265,6 +273,23 @@ private fun CallScreenWindow(
         spotlightMemory = spotlightMemory,
         isLeavingForPictureInPicture = isLeavingForPictureInPicture,
     )
+    if (confirmCamera && current.isMaximized && !isLeavingForPictureInPicture) {
+        AlertDialog(
+            onDismissRequest = { confirmCamera = false },
+            title = { Text(stringResource(R.string.element_call_confirm_video_android)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCamera = false
+                    permissions.requestCamera()
+                }) { Text(stringResource(R.string.element_call_a11y_turn_camera_on)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCamera = false }) { Text(stringResource(R.string.element_call_action_cancel)) }
+            },
+            containerColor = ElementCallTheme.colors.bgSubtlePrimary,
+            titleContentColor = ElementCallTheme.colors.textPrimary,
+        )
+    }
     if (permissions.isCameraRefusedDialogVisible) {
         CameraRefusedDialog(
             onOpenSettings = {
@@ -334,8 +359,11 @@ internal fun rememberCallPermissions(controller: ElementCallController, current:
     // whether a request will show anything.
     val isCameraRefusedDialogVisible = rememberSaveable { mutableStateOf(false) }
     var cameraRationaleBefore by remember { mutableStateOf(false) }
+    var cameraRequestedFor by rememberSaveable { mutableStateOf<String?>(null) }
     val cameraTapLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!stillCurrent()) return@rememberLauncherForActivityResult
+        val requestedFor = cameraRequestedFor
+        cameraRequestedFor = null
+        if (requestedFor != attemptId || !stillCurrent()) return@rememberLauncherForActivityResult
         if (granted) {
             controller.enableCameraWithPermission()
         } else {
@@ -427,10 +455,12 @@ internal fun rememberCallPermissions(controller: ElementCallController, current:
 
     return remember(controller) {
         CallPermissions(
-            requestCamera = {
+            requestCamera = request@{
+                if (!stillCurrent() || cameraRequestedFor != null) return@request
                 if (context.isGranted(Manifest.permission.CAMERA)) {
                     controller.enableCameraWithPermission()
                 } else {
+                    cameraRequestedFor = attemptId
                     cameraRationaleBefore = activity.shouldShowCameraRationale()
                     cameraTapLauncher.launch(Manifest.permission.CAMERA)
                 }

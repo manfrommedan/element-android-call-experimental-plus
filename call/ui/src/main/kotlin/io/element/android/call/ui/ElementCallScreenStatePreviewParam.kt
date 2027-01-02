@@ -400,6 +400,33 @@ open class ElementCallScreenStatePreviewParam : PreviewParameterProvider<Element
                 isCameraEnabled = true,
                 selectedAudioDevice = A_SPEAKER,
             ).copy(isNativePlusEnabled = true),
+            anElementCallScreenState(
+                isDm = true,
+                memberCount = 2,
+                participants = listOf(aLocalParticipant(), aRemoteCameraParticipant()),
+                audioLevels = mapOf(A_LOCAL_MEMBER_ID to MatrixRtcAudioLevel(level = 0.6f, frameCount = 80)),
+                receiveStats = mapOf(MatrixRtcStreamRef(A_REMOTE_MEMBER_ID, MatrixRtcStreamKind.CAMERA) to aReceiveStats().copy(framesDecoded = 20)),
+                videoFrames = mapOf(A_REMOTE_MEMBER_ID to emptyFlow()),
+            ).copy(isNativePlusEnabled = true),
+            anElementCallScreenState(
+                isDm = true,
+                memberCount = 2,
+                participants = listOf(aLocalParticipant().copy(streams = aRemoteCameraParticipant().streams), aRemoteParticipant()),
+                isCameraEnabled = true,
+                selectedAudioDevice = A_SPEAKER,
+                audioLevels = mapOf(A_REMOTE_MEMBER_ID to MatrixRtcAudioLevel(level = 0.7f, frameCount = 100)),
+                receiveStats = mapOf(MatrixRtcStreamRef(A_REMOTE_MEMBER_ID, MatrixRtcStreamKind.MICROPHONE) to aReceiveStats()),
+                videoFrames = mapOf(OWN_CAMERA_TILE_ID to emptyFlow()),
+            ).copy(isNativePlusEnabled = true),
+            anElementCallScreenState(
+                isDm = true,
+                memberCount = 2,
+                participants = listOf(aLocalParticipant().copy(streams = aRemoteCameraParticipant().streams), aRemoteCameraParticipant()),
+                isCameraEnabled = true,
+                selectedAudioDevice = A_SPEAKER,
+                receiveStats = mapOf(MatrixRtcStreamRef(A_REMOTE_MEMBER_ID, MatrixRtcStreamKind.CAMERA) to aReceiveStats().copy(framesDecoded = 20)),
+                videoFrames = mapOf(OWN_CAMERA_TILE_ID to emptyFlow(), A_REMOTE_MEMBER_ID to emptyFlow()),
+            ).copy(isNativePlusEnabled = true),
         )
 }
 

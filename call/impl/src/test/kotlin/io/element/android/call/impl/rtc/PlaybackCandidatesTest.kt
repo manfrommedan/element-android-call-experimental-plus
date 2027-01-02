@@ -11,9 +11,24 @@ import com.google.common.truth.Truth.assertThat
 import io.element.android.call.api.rtc.MatrixRtcTileKind
 import io.element.android.call.test.aRoster
 import io.element.android.call.test.aTile
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 
 class PlaybackCandidatesTest {
+    @Test
+    fun `a late microphone opens without a second roster and replacement closes the old reader`() = runTest {
+        val wanted = playbackCandidates(aRoster(aTile("peer")).order, "me")
+        val claims = mutableSetOf<String>()
+        val calls = mutableListOf<String>()
+        for (member in listOf("me", "gone", "peer", "peer")) {
+            onMicrophoneStarted(member, wanted, claims, stop = { calls += "stop" }) {
+                check(claims.add(it))
+                calls += "open"
+            }
+        }
+        assertThat(calls).containsExactly("open", "stop", "open").inOrder()
+    }
+
     /** A sharer is two tiles and one voice: their person tile is the candidate, their screen is not. */
     @Test
     fun `every remote person tile is a candidate, once`() {

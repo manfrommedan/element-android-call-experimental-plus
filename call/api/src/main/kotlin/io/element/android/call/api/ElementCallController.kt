@@ -125,6 +125,7 @@ interface ElementCallController {
 
     fun setMicrophoneMuted(muted: Boolean)
 
+    /** After a camera-off answer, use [enableCameraWithPermission] for an explicit upgrade, not a generic toggle. */
     fun setCameraEnabled(enabled: Boolean)
 
     /** Stop sending camera video and return to the direct voice layout without leaving the call. */

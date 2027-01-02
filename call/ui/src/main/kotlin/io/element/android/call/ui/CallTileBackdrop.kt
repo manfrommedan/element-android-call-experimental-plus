@@ -37,9 +37,10 @@ internal fun CallTileData.backdropLevel(nativePlus: Boolean, level: Float?): Flo
 }
 
 @Composable
-internal fun CallTileBackdrop(userId: String?, waiting: Boolean) {
+internal fun CallTileBackdrop(userId: String?, waiting: Boolean, speech: Float = 0f) {
     val colors = ElementCallTheme.colors
     val tint = userId?.let(::avatarBackground) ?: colors.iconAccent
+    val voice = animateFloatAsState(speech, tween(220), label = "Backdrop speech")
     val intensity = if (waiting && !LocalInspectionMode.current && !rememberReduceMotion()) {
         rememberInfiniteTransition(label = "Waiting").animateFloat(
             initialValue = 0f,
@@ -58,9 +59,15 @@ internal fun CallTileBackdrop(userId: String?, waiting: Boolean) {
                 center = Offset(size.width * 0.38f, size.height * 0.36f),
                 radius = size.maxDimension * 0.78f,
             )
+            val reflection = Brush.radialGradient(
+                colors = listOf(colors.iconAccent, colors.iconAccent.copy(alpha = 0f)),
+                center = Offset(size.width * 0.88f, size.height * 0.82f),
+                radius = size.maxDimension * 0.68f,
+            )
             onDrawBehind {
                 drawRect(colors.bgSubtlePrimary)
                 drawRect(halo, alpha = 0.52f + 0.34f * (intensity?.value ?: 0f))
+                drawRect(reflection, alpha = 0.12f + 0.18f * voice.value)
             }
         }
     )

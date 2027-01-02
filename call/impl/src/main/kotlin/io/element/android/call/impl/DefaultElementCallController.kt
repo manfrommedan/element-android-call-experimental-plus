@@ -51,6 +51,7 @@ import io.element.android.call.api.rtc.MatrixRtcScreenCaptureToken
 import io.element.android.call.api.rtc.MatrixRtcSignallingHealth
 import io.element.android.call.api.rtc.MatrixRtcStreamKind
 import io.element.android.call.api.rtc.MatrixRtcTileId
+import io.element.android.call.api.rtc.MatrixRtcTileKind
 import io.element.android.call.api.rtc.MatrixRtcVideoCodec
 import io.element.android.call.api.rtc.MatrixRtcVideoConstraints
 import io.element.android.call.api.rtc.MatrixRtcVideoFrame
@@ -209,8 +210,8 @@ internal class DefaultElementCallController(
         // back to the call was the gesture that blanked it.
         //
         // Three conditions, all necessary. **Maximized**, because a minimized call means the user is
-        // reading something else. **No video**, because a picture is something you look at rather
-        // than hold to your face - and that covers a screen share too. **Foreground**, because
+        // reading something else. **Audio or private answer**, because a caller choosing the
+        // earpiece may hold it to their face even while receiving video. **Foreground**, because
         // blanking another app's screen is never ours to do. Never in the lobby, which nobody holds to an ear (045 C2).
         // The earpiece condition is the audio layer's own and is checked there.
         //
@@ -222,7 +223,11 @@ internal class DefaultElementCallController(
                 _isInPictureInPicture,
                 lifecycleListener.isAppInForeground,
             ) { call, isInPip, isForeground ->
-                call != null && call.connection !is ElementCallConnection.Lobby && call.isMaximized && !call.hasVideo && !isInPip && isForeground
+                if (call == null || call.connection is ElementCallConnection.Lobby || !call.isMaximized || isInPip || !isForeground) {
+                    return@combine false
+                }
+                !call.hasVideo || (call.callData.startVideoMuted && !call.isCameraEnabled && !call.isScreenSharing &&
+                    call.roster.order.none { it.id.kind == MatrixRtcTileKind.SCREEN_SHARE })
             }
                 .distinctUntilChanged()
                 .collect { audioDeviceController.setProximityBlankingAllowed(it) }
@@ -926,7 +931,8 @@ internal class DefaultElementCallController(
     override fun returnToVoice() = changeCamera(enabled = false, returnToVoice = true)
 
     private val ElementCallSnapshot.usesVideoRoute: Boolean
-        get() = !prefersVoiceLayout && (callData.intent == MatrixRtcCallIntent.VIDEO || settledIntent == MatrixRtcCallIntent.VIDEO || isCameraEnabled)
+        get() = !prefersVoiceLayout && (isCameraEnabled || (!callData.startVideoMuted &&
+            (callData.intent == MatrixRtcCallIntent.VIDEO || settledIntent == MatrixRtcCallIntent.VIDEO)))
 
     private suspend fun setSessionCamera(session: MatrixRtcMediaSession, enabled: Boolean): Result<Unit> {
         val current = _state.value
@@ -956,6 +962,8 @@ internal class DefaultElementCallController(
                 val current = _state.value ?: return@launch
                 if (current.attemptId != attemptId || current.connection == ElementCallConnection.Ended) return@launch
                 val active = call
+                // A private answer can only be upgraded by the explicit, permission-checked camera action.
+                if (enabled && current.callData.startVideoMuted) return@launch
                 if (returnToVoice &&
                     (!current.callData.hasDirectFeedback || active == null || current.isScreenSharing || current.memberCount > 2)) {
                         return@launch
@@ -986,8 +994,10 @@ internal class DefaultElementCallController(
     }
 
     override fun switchCamera() {
+        val attemptId = _state.value?.attemptId ?: return
         scope.launch {
             val call = call
+            if (_state.value?.attemptId != attemptId) return@launch
             if (call != null) call.switchCamera() else camera?.switchCamera()
         }
     }
@@ -1219,15 +1229,16 @@ internal class DefaultElementCallController(
         )
         // A video call is looked at, not held to an ear, so it starts on the loudspeaker; a headset still wins over both
         // built-in outputs when one is connected. Video as settled, never the camera's state (045 R54).
-        val videoRoute = intent == MatrixRtcCallIntent.VIDEO || (callData.isNativePlusEnabled && callData.intent == MatrixRtcCallIntent.VIDEO)
+        val videoRoute = if (callData.isNativePlusEnabled) _state.value?.usesVideoRoute == true else intent == MatrixRtcCallIntent.VIDEO
         startAudioDevices(preferLoudspeaker = videoRoute, nativePlus = callData.isNativePlusEnabled)
 
         coroutineScope {
             val feedback = if (callData.hasDirectFeedback) MutableStateFlow<MatrixRtcCallStatus>(MatrixRtcCallStatus.Connecting) else null
+            val mediaReadyAt = if (feedback != null) MutableStateFlow<Long?>(null) else null
             val joinObservers = launch(start = CoroutineStart.UNDISPATCHED) {
-                observeStatus(joined, attempt, feedback)
+                observeStatus(joined, attempt, feedback, mediaReadyAt)
             }
-            connectMediaAndObserve(joined, storedVideoCodec, allowsLivekitGetToken, attempt)?.let { (failure, report) ->
+            connectMediaAndObserve(joined, storedVideoCodec, allowsLivekitGetToken, attempt, mediaReadyAt)?.let { (failure, report) ->
                 joinObservers.cancel()
                 fail(attempt, report, failure)
                 return@coroutineScope
@@ -1263,6 +1274,7 @@ internal class DefaultElementCallController(
         storedVideoCodec: MatrixRtcVideoCodec,
         allowsLivekitGetToken: Boolean,
         attempt: ElementCallAnalyticsReporter,
+        mediaReadyAt: MutableStateFlow<Long?>?,
     ): Pair<ElementCallFailure.Other, FailureReport>? {
         // Asked here rather than at the start of the join: the room is open, so the core is loaded. A stored codec the
         // device cannot encode, from a restored backup or another device, publishes as Auto and stays stored (043 C2).
@@ -1303,6 +1315,7 @@ internal class DefaultElementCallController(
         }
         Timber.i("ElementCall: connected as ${connected.localMemberId}")
         attempt.microphonePublished(joined.memberCount.value)
+        mediaReadyAt?.value = platform.elapsedRealtimeMs()
 
         // Read before the observers start, because they publish the call's own camera state - off,
         // it has not been asked to capture yet - over the state the call is joining with.
@@ -1337,11 +1350,21 @@ internal class DefaultElementCallController(
         rtcCall: MatrixRtcCall,
         attempt: ElementCallAnalyticsReporter,
         feedback: MutableStateFlow<MatrixRtcCallStatus>?,
+        mediaReadyAt: StateFlow<Long?>?,
     ) {
         val attemptId = _state.value?.attemptId ?: return
         val renderer = soundEffectRenderer
         var ringback: Job? = null
-        rtcCall.status.collect { status ->
+        // A Matrix answer can precede both the SFU attachment and microphone publication.
+        // Never delay an end or a rejection while waiting for the local media session.
+        val statuses = if (mediaReadyAt == null) {
+            rtcCall.status
+        } else {
+            combine(rtcCall.status, mediaReadyAt) { status, readyAt ->
+                if (status is MatrixRtcCallStatus.Connected && readyAt == null) MatrixRtcCallStatus.Connecting else status
+            }.distinctUntilChanged()
+        }
+        statuses.collect { status ->
             // From the ring going out until it stops ringing, whatever stops it (030 R23).
             val isRinging = status is MatrixRtcCallStatus.Calling && status.ring is MatrixRtcRingPhase.Ringing
             if (feedback == null) {
@@ -1368,7 +1391,8 @@ internal class DefaultElementCallController(
                 is MatrixRtcCallStatus.Connected -> updateState {
                     it.copy(
                         connection = ElementCallConnection.Connected,
-                        connectedAtElapsedMs = it.connectedAtElapsedMs ?: platform.elapsedRealtimeAt(status.sinceMs),
+                        connectedAtElapsedMs = it.connectedAtElapsedMs ?: platform.elapsedRealtimeAt(status.sinceMs)
+                            .coerceAtLeast(mediaReadyAt?.value ?: Long.MIN_VALUE),
                     )
                 }
                 is MatrixRtcCallStatus.Ended -> {

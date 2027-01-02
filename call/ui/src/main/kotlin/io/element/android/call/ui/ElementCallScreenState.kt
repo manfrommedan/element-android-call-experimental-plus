@@ -16,6 +16,7 @@ import io.element.android.call.api.rtc.MatrixRtcFrameEncryptionState
 import io.element.android.call.api.rtc.MatrixRtcMembershipFormat
 import io.element.android.call.api.rtc.MatrixRtcReactionKind
 import io.element.android.call.api.rtc.MatrixRtcReceiveStats
+import io.element.android.call.api.rtc.MatrixRtcStreamKind
 import io.element.android.call.api.rtc.MatrixRtcStreamRef
 import io.element.android.call.api.rtc.MatrixRtcVideoCodec
 import io.element.android.call.api.rtc.MatrixRtcVideoFrame
@@ -27,6 +28,24 @@ import kotlinx.coroutines.flow.Flow
 internal val ElementCallScreenState.showsGroupCountInTitle: Boolean
     get() = isNativePlusEnabled && !isDm && memberCount > 0 && connection == ElementCallConnection.Connected &&
         !isLeavingForPictureInPicture && isStageChromeVisible
+
+internal enum class IncomingMedia { Waiting, Interrupted, BothOff, Received }
+
+/** Transport counters prove reception, not delivery of our own microphone to the peer. */
+internal fun ElementCallScreenState.incomingMedia(): IncomingMedia {
+    val peer = tiles.firstOrNull { !it.isLocal && !it.isScreenShare && it.ring == null } ?: return IncomingMedia.Waiting
+    if (!peer.hasDetail) return IncomingMedia.Waiting
+    if (peer.isMediaInterrupted) return IncomingMedia.Interrupted
+    if (peer.isMuted && !peer.hasVideo) return IncomingMedia.BothOff
+    val received = receiveStats.any { (stream, stats) ->
+        stream.memberId == peer.memberId && when (stream.kind) {
+            MatrixRtcStreamKind.MICROPHONE -> !peer.isMuted && stats.packetsReceived > 0
+            MatrixRtcStreamKind.CAMERA -> peer.hasVideo && stats.framesDecoded > 0
+            else -> false
+        }
+    }
+    return if (received) IncomingMedia.Received else IncomingMedia.Waiting
+}
 
 data class ElementCallScreenState(
     val connection: ElementCallConnection,

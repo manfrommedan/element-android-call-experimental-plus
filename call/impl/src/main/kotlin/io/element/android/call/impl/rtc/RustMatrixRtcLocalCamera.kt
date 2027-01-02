@@ -16,6 +16,7 @@ import io.element.android.call.api.rtc.MatrixRtcVideoFrame
 import io.element.android.call.impl.rtc.media.CameraVideoCapture
 import io.element.android.call.impl.rtc.media.PreparedCamera
 import io.element.android.call.impl.util.runCatchingExceptions
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -23,7 +24,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.matrix.rtc.FfiLocalTrack
 import timber.log.Timber
 
@@ -31,7 +34,7 @@ import timber.log.Timber
 internal class RustMatrixRtcLocalCamera(
     private val context: Context,
     private val dispatchers: ElementCallDispatchers,
-    enableEffects: Boolean = false,
+    private val enableEffects: Boolean = false,
 ) : MatrixRtcLocalCamera {
     /**
      * One frame of slack and drop the oldest, because the camera must never wait for a renderer. A dropped frame costs a
@@ -71,11 +74,41 @@ internal class RustMatrixRtcLocalCamera(
         }
     }
 
-    override suspend fun switchCamera(): Result<Unit> = synchronized(lock) {
-        runCatchingExceptions {
-            // Asynchronous by nature, the camera has to close and another open, so the facing lands in the callback.
-            capture.switchCamera { isFrontFacing -> _isFrontFacing.value = isFrontFacing }
-        }.onFailure { Timber.w(it, "MatrixRTC: failed to switch camera") }
+    private val switching = Mutex()
+
+    override suspend fun switchCamera(): Result<Unit> = withContext(dispatchers.io) {
+        if (!switching.tryLock()) return@withContext Result.success(Unit)
+        try {
+            runCatchingExceptions {
+                val result = CompletableDeferred<Boolean>()
+                val (initial, target) = synchronized(lock) {
+                    val previous = checkNotNull(capture.camera)
+                    val next = capture.switchCamera(onFailure = { result.complete(false) }) { isFrontFacing ->
+                        _isFrontFacing.value = isFrontFacing
+                        result.complete(true)
+                    }
+                    previous to next
+                }
+                // Never stop a Camera2 capturer on its own callback thread. Reopen once on an
+                // error or lost callback, and only while this publication still owns the camera.
+                if (!enableEffects || withTimeoutOrNull(5_000) { result.await() } == true) return@runCatchingExceptions
+                synchronized(lock) {
+                    val track = attachedTrack ?: return@synchronized
+                    if (capture.camera !== initial) return@synchronized
+                    runCatchingExceptions { reopen(target, track) }.onFailure { stop() }.getOrThrow()
+                }
+            }.onFailure { Timber.w(it, "MatrixRTC: failed to switch camera") }
+        } finally {
+            switching.unlock()
+        }
+    }
+
+    private fun reopen(target: PreparedCamera, track: FfiLocalTrack) {
+        capture.stop()
+        check(context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+        check(capture.start(target))
+        capture.attach(track)
+        _isFrontFacing.value = capture.isFrontFacing
     }
 
     /** Publish the running capture to [track]: nothing reopens (R49). */
@@ -95,12 +128,9 @@ internal class RustMatrixRtcLocalCamera(
         checkCameraProgress({ capture.capturedFrames }) { previous ->
             synchronized(lock) {
                 val track = attachedTrack ?: return@synchronized
-                if (capture.camera !== initial || capture.capturedFrames != previous) return@synchronized
+                if (switching.isLocked || capture.camera !== initial || capture.capturedFrames != previous) return@synchronized
                 runCatchingExceptions {
-                    capture.stop()
-                    check(context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
-                    check(capture.start(initial))
-                    capture.attach(track)
+                    reopen(initial, track)
                 }.onFailure {
                     Timber.w("MatrixRTC: camera recovery failed (%s)", it.javaClass.simpleName)
                     stop()

@@ -701,6 +701,8 @@ class DefaultElementCallControllerTest {
         )
         controller.setMicrophonePermissionGranted(true)
         runCurrent()
+        assertThat(controller.state.value?.connectedAtElapsedMs).isNull()
+        assertThat(controller.state.value?.connection).isNotEqualTo(ElementCallConnection.Connected)
         advanceTimeBy(2_000)
         assertThat(platform.soundEffectRenderers.single().played).doesNotContain(CallSoundEffect.CONNECTED)
         controller.hangUp()
@@ -1600,6 +1602,68 @@ class DefaultElementCallControllerTest {
     }
 
     @Test
+    fun `Native Plus switches cameras before and after the system ends projection on the same publication`() = runTest {
+        val rtc = FakeMatrixRtcClient()
+        val controller = createController(
+            rtcClient = rtc,
+            isAudioCall = false,
+            roomIsDm = true,
+            nativePlus = true,
+            enableScreenSharing = true,
+        )
+        controller.setCameraPermissionGranted(true)
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val media = requireNotNull(rtc.lastCall?.lastMediaSession)
+        controller.switchCamera()
+        runCurrent()
+        assertThat(controller.state.value?.isFrontCamera).isFalse()
+        controller.setScreenShareEnabled(MatrixRtcScreenCaptureToken(Intent()))
+        runCurrent()
+        assertThat(media.isScreenSharing.value).isTrue()
+        media.stopScreenShareExternally()
+        runCurrent()
+        controller.switchCamera()
+        runCurrent()
+        assertThat(controller.state.value?.isFrontCamera).isTrue()
+        assertThat(media.switchCameraCount).isEqualTo(2)
+        assertThat(media.cameraEnabledCalls).containsExactly(true)
+        controller.hangUp()
+        runCurrent()
+    }
+
+    @Test
+    fun `a private video answer uses handset or headset until the user enables video`() = runTest {
+        for (headset in listOf(null, aBluetoothHeadset())) {
+            val rtc = FakeMatrixRtcClient()
+            val devices = FakeCallAudioDeviceController(listOfNotNull(headset, anEarpiece(), aSpeaker()))
+            val controller = createController(
+                rtcClient = rtc,
+                audioDeviceController = devices,
+                roomIsDm = true,
+                isAudioCall = false,
+                isStartingCall = false,
+                nativePlus = true,
+                startVideoMuted = true,
+            )
+            controller.setMicrophonePermissionGranted(true)
+            runCurrent()
+            val media = requireNotNull(rtc.lastCall?.lastMediaSession)
+            media.tiles.value = aRoster(aTile(A_REMOTE_MEMBER_ID, hasVideo = true))
+            runCurrent()
+            assertThat(devices.proximityBlankingAllowed).isTrue()
+            assertThat(devices.selectedDevice.value).isEqualTo(headset ?: anEarpiece())
+            assertThat(devices.selections).doesNotContain(aSpeaker())
+            controller.enableCameraWithPermission()
+            runCurrent()
+            assertThat(devices.proximityBlankingAllowed).isFalse()
+            assertThat(devices.selectedDevice.value).isEqualTo(headset ?: aSpeaker())
+            controller.hangUp()
+            runCurrent()
+        }
+    }
+
+    @Test
     fun `a camera-off video answer stays video but never publishes on an early or late permission grant`() = runTest {
         for (early in listOf(true, false)) {
             val rtc = FakeMatrixRtcClient()
@@ -1623,6 +1687,9 @@ class DefaultElementCallControllerTest {
             assertThat(session.cameraEnabledCalls).doesNotContain(true)
 
             controller.setCameraEnabled(true)
+            runCurrent()
+            assertThat(session.cameraEnabledCalls).doesNotContain(true)
+            controller.enableCameraWithPermission()
             runCurrent()
             assertThat(session.cameraEnabledCalls).contains(true)
             controller.hangUp()

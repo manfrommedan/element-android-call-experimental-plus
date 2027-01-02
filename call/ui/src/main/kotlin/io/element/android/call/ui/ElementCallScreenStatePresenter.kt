@@ -187,7 +187,7 @@ fun rememberElementCallScreenState(
             is ElementCallScreenEvent.SetCameraPermissionGranted -> controller.setCameraPermissionGranted(event.granted)
             ElementCallScreenEvent.ReturnToVoice -> controller.returnToVoice()
             ElementCallScreenEvent.ToggleCamera -> {
-                if (current?.isCameraPermissionGranted == true) {
+                if (current?.isCameraPermissionGranted == true && (current.isCameraEnabled || !current.callData.startVideoMuted)) {
                     controller.setCameraEnabled(!current.isCameraEnabled)
                 } else {
                     // Asking is what resolves both "denied" and "never asked", and the controller

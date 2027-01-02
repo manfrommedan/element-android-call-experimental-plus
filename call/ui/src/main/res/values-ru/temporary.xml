@@ -6,6 +6,11 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_mic_pending_android">Проверяем микрофон…</string>
+    <string name="element_call_mic_active_android">Микрофон включён</string>
+    <string name="element_call_peer_muted_android">Собеседник без звука и видео</string>
+    <string name="element_call_waiting_media_android">Ждём звук или видео…</string>
+    <string name="element_call_confirm_video_android">Включить камеру и показать своё видео?</string>
     <string name="element_call_voice_title_android">Голосовой звонок</string>
     <string name="element_call_video_title_android">Видеозвонок</string>
     <string name="element_call_waiting_for_answer_android">Ожидание ответа…</string>

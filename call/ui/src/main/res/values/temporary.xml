@@ -5,6 +5,11 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_mic_pending_android">Checking microphone…</string>
+    <string name="element_call_mic_active_android">Microphone on</string>
+    <string name="element_call_peer_muted_android">Their mic and camera are off</string>
+    <string name="element_call_waiting_media_android">Waiting for audio or video…</string>
+    <string name="element_call_confirm_video_android">Turn on your camera and share your video?</string>
     <string name="element_call_voice_title_android">Voice call</string>
     <string name="element_call_video_title_android">Video call</string>
     <string name="element_call_waiting_for_answer_android">Waiting for answer…</string>

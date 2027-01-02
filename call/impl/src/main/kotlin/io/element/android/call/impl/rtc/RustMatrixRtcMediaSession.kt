@@ -233,6 +233,7 @@ internal class RustMatrixRtcMediaSession(
      * for anyone already publishing when we connect, and both would otherwise open a stream.
      */
     private val playbackClaims = ConcurrentHashMap.newKeySet<String>()
+    private val playbackCommands = Mutex()
 
     private val audioCapture = AudioCapture(callScope, onLevel = { publishAudioLevel(localMemberId, it) })
     private val audioPlayback = AudioPlayback(callScope, onLevel = ::publishAudioLevel)
@@ -285,12 +286,13 @@ internal class RustMatrixRtcMediaSession(
      */
     private fun followPlayback() {
         callScope.launch {
-            _tiles
-                .map { playbackCandidates(it.order, localMemberId) }
-                .collect { wanted ->
+            _tiles.collect {
+                playbackCommands.withLock {
+                    val wanted = playbackCandidates(_tiles.value.order, localMemberId)
                     (playbackClaims - wanted).forEach { stopPlayback(it) }
                     (wanted - playbackClaims).forEach { playAudioOf(it) }
                 }
+            }
         }
     }
 
@@ -514,11 +516,10 @@ internal class RustMatrixRtcMediaSession(
      */
     private suspend fun reopenStream(memberId: String, kind: MatrixRtcStreamKind) {
         when (kind) {
-            MatrixRtcStreamKind.MICROPHONE -> if (playbackClaims.contains(memberId)) {
-                Timber.i("MatrixRTC: reopening the audio of $memberId on its new track")
-                audioPlayback.stop(memberId)
-                playbackClaims.remove(memberId)
-                playAudioOf(memberId)
+            MatrixRtcStreamKind.MICROPHONE -> playbackCommands.withLock {
+                // The first roster can arrive before the mic exists. Starting the track need
+                // not change that roster, so there may be no further emission to retry on.
+                onMicrophoneStarted(memberId, playbackCandidates(_tiles.value.order, localMemberId), playbackClaims, audioPlayback::stop, ::playAudioOf)
             }
             MatrixRtcStreamKind.CAMERA, MatrixRtcStreamKind.SCREEN_SHARE -> trackReplacements[MatrixRtcStreamRef(memberId, kind)]?.let {
                 Timber.i("MatrixRTC: reopening the $kind of $memberId on its new track")
@@ -775,8 +776,12 @@ internal class RustMatrixRtcMediaSession(
     override suspend fun switchCamera(): Result<Unit> = runCatchingExceptions {
         // Asynchronous by nature - the camera has to close and another open - so the state lands in
         // the callback rather than when this returns.
+        if (!_isCameraEnabled.value) return@runCatchingExceptions
         camera.switchCamera().getOrThrow()
     }.onFailure {
+        cameraCommands.withLock {
+            if (!camera.isCapturing.value && _isCameraEnabled.value) changeCamera(false)
+        }
         Timber.w(it, "MatrixRTC: failed to switch camera")
     }
 
@@ -842,3 +847,15 @@ internal fun playbackCandidates(order: List<MatrixRtcTileRef>, localMemberId: St
     order
         .filter { it.id.kind == MatrixRtcTileKind.PERSON && it.id.memberId != localMemberId }
         .mapTo(mutableSetOf()) { it.id.memberId }
+
+internal suspend fun onMicrophoneStarted(
+    memberId: String,
+    wanted: Set<String>,
+    claims: MutableSet<String>,
+    stop: (String) -> Unit,
+    open: suspend (String) -> Unit,
+) {
+    if (memberId !in wanted) return
+    if (claims.remove(memberId)) stop(memberId)
+    open(memberId)
+}

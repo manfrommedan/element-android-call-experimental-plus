@@ -13,6 +13,18 @@ import org.junit.Test
 
 class CameraSwitchGateTest {
     @Test
+    fun `switch skips rear sensors without a usable capture format`() {
+        val format = CameraCaptureFormat.choose(listOf(CameraCaptureFormat.Candidate(1280, 720, 30)), 16f / 9f)
+        val next = oppositeCamera(
+            names = arrayOf("front", "other front", "depth", "rear"),
+            current = "front",
+            isOpposite = { !it.contains("front") },
+            formatFor = { if (it == "depth") null else format },
+        )
+        assertThat(next?.deviceName).isEqualTo("rear")
+    }
+
+    @Test
     fun `rear camera bypasses every effect and front camera resumes the selection`() {
         val gate = CameraSwitchGate { 0L }
         gate.start(isFrontCamera = false)

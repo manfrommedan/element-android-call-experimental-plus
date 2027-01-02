@@ -185,13 +185,15 @@ fun ElementCallScreen(
             } else {
                 VideoDockLayout.Compact
             }
+            val showLocalAudio = nativeDock && state.isDm && state.memberCount <= 2 && state.connection == ElementCallConnection.Connected &&
+                (!state.isCameraEnabled || state.isMicrophoneMuted) && maxHeight >= 360.dp && LocalDensity.current.fontScale <= 1.5f
             // The lobby's Join line sits under the bar, and the preview's frame stays clear of both (045 R9).
             val controlsClearance = when {
                 isLobbySplit -> bottomInset
                 state.lobby != null -> CONTROLS_HEIGHT + bottomInset + JOIN_SECTION_HEIGHT
                 dock == VideoDockLayout.Labelled -> CONTROLS_HEIGHT + bottomInset + CAPTION_HEIGHT
                 else -> CONTROLS_HEIGHT + bottomInset
-            }
+            } + if (showLocalAudio) LOCAL_AUDIO_HEIGHT else 0.dp
             // The stage has the same bounds in every arrangement, fullscreen included, and the chrome
             // floats over it: a stage that moved or resized when a tile went fullscreen would take the
             // whole grid with it on the first frame of the move (spec 000 R7). Held upright, the top
@@ -242,6 +244,7 @@ fun ElementCallScreen(
                                 onLower = { state.eventSink(ElementCallScreenEvent.ToggleRaisedHand) },
                             )
                         }
+                        if (showLocalAudio) LocalAudioStatus(state)
                         CallControlsBar(
                             state = state,
                             onExplainMicrophone = { isMicrophoneDialogShown = true },
@@ -773,6 +776,24 @@ private fun CallDurationLabel(state: ElementCallScreenState, modifier: Modifier 
 
 @Composable
 private fun DurationAndOutput(state: ElementCallScreenState, compact: Boolean, modifier: Modifier = Modifier) {
+    val incoming = if (state.isNativePlusEnabled && state.memberCount <= 2) state.incomingMedia() else null
+    if (incoming != null && incoming != IncomingMedia.Received) {
+        Text(
+            text = stringResource(
+                when (incoming) {
+                    IncomingMedia.Interrupted -> R.string.element_call_a11y_media_reconnecting
+                    IncomingMedia.BothOff -> R.string.element_call_peer_muted_android
+                    else -> R.string.element_call_waiting_media_android
+                }
+            ),
+            modifier = modifier,
+            style = ElementCallTheme.typography.bodySmMedium,
+            color = ElementCallTheme.colors.onOverlay,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        return
+    }
     val route = state.selectedAudioDevice?.takeIf { device ->
         state.isNativePlusEnabled && state.audioDevices.any { it.id == device.id && it.type == device.type }
     }
@@ -952,6 +973,52 @@ private fun Modifier.callSurface(shape: RoundedCornerShape): Modifier {
     val fill = remember(base) { Brush.verticalGradient(listOf(base.copy(alpha = 0.84f), base.copy(alpha = 0.96f))) }
     val rim = remember(edge) { Brush.verticalGradient(listOf(edge.copy(alpha = 0.24f), edge.copy(alpha = 0.08f))) }
     return background(fill, shape).border(1.dp, rim, shape)
+}
+
+private val LOCAL_AUDIO_HEIGHT = 32.dp
+
+@Composable
+private fun LocalAudioStatus(state: ElementCallScreenState) {
+    val own = state.tiles.firstOrNull { it.isLocal && !it.isScreenShare }
+    val sample = own?.let { state.audioLevels[it.memberId] }
+    val muted = state.isMicrophoneMuted
+    Row(
+        modifier = Modifier.height(LOCAL_AUDIO_HEIGHT).padding(horizontal = 12.dp).callSurface(CircleShape).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!state.isCameraEnabled) {
+            Icon(
+                ElementCallTheme.icons.cameraOff,
+                contentDescription = stringResource(R.string.element_call_a11y_camera_off),
+                tint = ElementCallTheme.colors.onOverlay,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        if (!muted && sample != null && !rememberReduceMotion()) {
+            VoiceMeter(sample.level.voiceIntensity())
+        } else {
+            Icon(
+                if (muted) ElementCallTheme.icons.microphoneOff else ElementCallTheme.icons.microphoneOn,
+                contentDescription = null,
+                tint = ElementCallTheme.colors.onOverlay,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Text(
+            text = stringResource(
+                when {
+                    muted -> R.string.element_call_a11y_microphone_muted
+                    sample == null || sample.frameCount == 0L -> R.string.element_call_mic_pending_android
+                    else -> R.string.element_call_mic_active_android
+                }
+            ),
+            style = ElementCallTheme.typography.bodySmMedium,
+            color = ElementCallTheme.colors.onOverlay,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 @Composable

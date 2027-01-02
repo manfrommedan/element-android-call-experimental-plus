@@ -29,6 +29,15 @@ internal data class PreparedCamera(
     val format: CameraCaptureFormat,
 )
 
+internal fun oppositeCamera(
+    names: Array<String>,
+    current: String,
+    isOpposite: (String) -> Boolean,
+    formatFor: (String) -> CameraCaptureFormat?,
+): PreparedCamera? = names.firstNotNullOfOrNull { name ->
+    if (name == current || !isOpposite(name)) null else formatFor(name)?.let { PreparedCamera(name, it) }
+}
+
 /**
  * Captures the camera for the self view and, once a track is attached, feeds it to the call, one I420 frame at a time.
  * The capture runs without a track in the lobby, and the track is attached at Join without reopening the camera
@@ -167,40 +176,42 @@ internal class CameraVideoCapture(
      * @param onDone called with whether the camera now in use faces the user. Not called if the swap
      * fails or if nothing is capturing.
      */
-    fun switchCamera(onDone: (isFrontFacing: Boolean) -> Unit = {}) {
-        val cameraCapturer = capturer ?: return
-        val current = camera ?: return
-        val deviceNames = enumerator.deviceNames
-        val nextName = deviceNames.firstOrNull { enumerator.isFrontFacing(it) != enumerator.isFrontFacing(current.deviceName) }
-            ?: deviceNames.firstOrNull { it != current.deviceName }
-            ?: return
-        val next = formatFor(nextName)?.let { PreparedCamera(nextName, it) } ?: return
+    fun switchCamera(onFailure: () -> Unit, onDone: (isFrontFacing: Boolean) -> Unit): PreparedCamera {
+        val cameraCapturer = checkNotNull(capturer)
+        val current = checkNotNull(camera)
+        val front = isFrontFacing
+        val next = checkNotNull(
+            oppositeCamera(
+                enumerator.deviceNames,
+                current.deviceName,
+                isOpposite = { if (front) enumerator.isBackFacing(it) else enumerator.isFrontFacing(it) },
+                formatFor = ::formatFor,
+            )
+        ) { "No usable opposite camera" }
         val pipeline = effectPipeline
-        val switchToken = if (pipeline != null) pipeline.beginCameraSwitch() ?: return else null
+        val switchToken = if (pipeline != null) checkNotNull(pipeline.beginCameraSwitch()) else null
         val handler = object : CameraVideoCapturer.CameraSwitchHandler {
             override fun onCameraSwitchDone(isFrontCamera: Boolean) {
                 if (capturer !== cameraCapturer) return
                 if (switchToken != null && pipeline?.endCameraSwitch(switchToken, isFrontCamera) != true) return
                 frontFacing.set(isFrontCamera)
                 camera = next
-                val candidate = next.format.candidate
-                // libwebrtc reopens with the previous request, which this camera may only match by a size of another shape.
-                val previous = current.format.candidate
-                if (candidate.width != previous.width || candidate.height != previous.height) {
-                    cameraCapturer.changeCaptureFormat(candidate.width, candidate.height, CameraCaptureFormat.FRAME_RATE)
-                }
-                Timber.i("MatrixRTC: switched to the ${if (isFrontCamera) "front" else "back"} camera at ${candidate.width}x${candidate.height}")
+                // WebRTC has just opened the nearest supported format. Changing it inside this
+                // callback closes the new device again under WebRTC's camera state lock.
                 onDone(isFrontCamera)
             }
 
             override fun onCameraSwitchError(errorDescription: String?) {
-                if (switchToken != null) pipeline?.endCameraSwitch(switchToken)
+                if (capturer !== cameraCapturer) return
+                if (switchToken != null && pipeline?.endCameraSwitch(switchToken) != true) return
                 Timber.w("MatrixRTC: could not switch camera: $errorDescription")
+                onFailure()
             }
         }
-        runCatchingExceptions { cameraCapturer.switchCamera(handler, nextName) }
+        runCatchingExceptions { cameraCapturer.switchCamera(handler, next.deviceName) }
             .onFailure { if (switchToken != null) pipeline?.endCameraSwitch(switchToken) }
             .getOrThrow()
+        return next
     }
 
     /**

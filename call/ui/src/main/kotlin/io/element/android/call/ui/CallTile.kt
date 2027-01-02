@@ -211,7 +211,13 @@ internal fun StageCallTile(
                 }
             }
         } else {
-            if (backdropLevel != null) CallTileBackdrop(tile.userId.value, waiting = false)
+            if (backdropLevel != null) {
+                CallTileBackdrop(
+                    tile.userId.value,
+                    waiting = false,
+                    speech = if (appearance == CallTileAppearance.FullBleed) backdropLevel else 0f,
+                )
+            }
             Box(modifier = Modifier.fillMaxSize().offset(y = -avatarRaise), contentAlignment = Alignment.Center) {
                 // One to one, the picture fills the screen and has no edge for the speaking ring.
                 if (backdropLevel != null && !rememberReduceMotion()) {

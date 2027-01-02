@@ -10,7 +10,10 @@ package io.element.android.call.ui
 import com.google.common.truth.Truth.assertThat
 import io.element.android.call.api.ElementCallConnection
 import io.element.android.call.api.rtc.MatrixRtcStreamKind
+import io.element.android.call.api.rtc.MatrixRtcStreamRef
 import io.element.android.call.api.rtc.id.UserId
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import org.junit.Test
 
 class CallTileBackdropTest {
@@ -24,6 +27,24 @@ class CallTileBackdropTest {
         hasVideo = false,
         isVideoMirrored = false,
     )
+
+    @Test
+    fun `only incoming audio packets or decoded remote video establish reception`() {
+        val mic = MatrixRtcStreamRef(tile.memberId, MatrixRtcStreamKind.MICROPHONE)
+        val camera = MatrixRtcStreamRef(tile.memberId, MatrixRtcStreamKind.CAMERA)
+        val state = anElementCallScreenState(isDm = true).copy(tiles = persistentListOf(tile.copy(hasVideo = true)))
+        assertThat(state.incomingMedia()).isEqualTo(IncomingMedia.Waiting)
+        assertThat(state.copy(receiveStats = persistentMapOf(mic.copy(memberId = "self") to aReceiveStats())).incomingMedia())
+            .isEqualTo(IncomingMedia.Waiting)
+        assertThat(state.copy(receiveStats = persistentMapOf(camera to aReceiveStats())).incomingMedia()).isEqualTo(IncomingMedia.Waiting)
+        assertThat(state.copy(receiveStats = persistentMapOf(camera to aReceiveStats().copy(framesDecoded = 1))).incomingMedia())
+            .isEqualTo(IncomingMedia.Received)
+        val audio = state.copy(receiveStats = persistentMapOf(mic to aReceiveStats()))
+        assertThat(audio.incomingMedia()).isEqualTo(IncomingMedia.Received)
+        assertThat(audio.copy(tiles = persistentListOf(tile.copy(isMuted = true))).incomingMedia()).isEqualTo(IncomingMedia.BothOff)
+        assertThat(audio.copy(tiles = persistentListOf(tile.copy(mediaState = CallTileMediaState.RECONNECTING))).incomingMedia())
+            .isEqualTo(IncomingMedia.Interrupted)
+    }
 
     @Test
     fun `only a connected Native Plus group moves the count into visible chrome`() {
