@@ -307,6 +307,8 @@ data class MatrixRtcReceiveStats(
     val concealmentEvents: Long,
     /** The MIME type being decoded, such as `video/VP9`; null until the transport has negotiated one. */
     val codec: String?,
+    /** No new packets (audio) or decoded frames (video) across several consecutive reports. */
+    val isStalled: Boolean = false,
 ) {
     /**
      * Share of played-out audio that was invented rather than received, 0f..1f.

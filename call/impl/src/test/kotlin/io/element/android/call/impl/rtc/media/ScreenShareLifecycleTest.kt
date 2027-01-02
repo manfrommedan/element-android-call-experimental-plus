@@ -8,6 +8,7 @@
 package io.element.android.call.impl.rtc.media
 
 import com.google.common.truth.Truth.assertThat
+import io.element.android.call.impl.rtc.awaitCameraFrame
 import io.element.android.call.impl.rtc.checkCameraProgress
 import io.element.android.call.impl.util.runCatchingExceptions
 import kotlinx.coroutines.CompletableDeferred
@@ -21,6 +22,14 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ScreenShareLifecycleTest {
+    @Test
+    fun `switch needs a frame after the callback even if the previous lens delivered frames`() = runTest {
+        var frames = 32L
+        assertThat(awaitCameraFrame(32) { frames }).isFalse()
+        launch { frames++ }
+        assertThat(awaitCameraFrame(32) { frames }).isTrue()
+    }
+
     @Test
     fun `screen pacing limits bursts without delaying an idle display or catching up after stalls`() {
         val pacer = ScreenFramePacer()

@@ -37,14 +37,14 @@ internal fun ElementCallScreenState.incomingMedia(): IncomingMedia {
     if (!peer.hasDetail) return IncomingMedia.Waiting
     if (peer.isMediaInterrupted) return IncomingMedia.Interrupted
     if (peer.isMuted && !peer.hasVideo) return IncomingMedia.BothOff
-    val received = receiveStats.any { (stream, stats) ->
-        stream.memberId == peer.memberId && when (stream.kind) {
-            MatrixRtcStreamKind.MICROPHONE -> !peer.isMuted && stats.packetsReceived > 0
-            MatrixRtcStreamKind.CAMERA -> peer.hasVideo && stats.framesDecoded > 0
-            else -> false
-        }
+    val audio = if (peer.isMuted) null else receiveStats[MatrixRtcStreamRef(peer.memberId, MatrixRtcStreamKind.MICROPHONE)]
+    val video = if (peer.hasVideo) receiveStats[MatrixRtcStreamRef(peer.memberId, MatrixRtcStreamKind.CAMERA)] else null
+    return when {
+        audio != null && !audio.isStalled && audio.packetsReceived > 0 -> IncomingMedia.Received
+        video != null && !video.isStalled && video.framesDecoded > 0 -> IncomingMedia.Received
+        audio?.isStalled == true || video?.isStalled == true -> IncomingMedia.Interrupted
+        else -> IncomingMedia.Waiting
     }
-    return if (received) IncomingMedia.Received else IncomingMedia.Waiting
 }
 
 data class ElementCallScreenState(

@@ -53,6 +53,7 @@ import io.element.android.call.api.rtc.MatrixRtcUnableToDecrypt
 import io.element.android.call.api.rtc.MatrixRtcVideoCodec
 import io.element.android.call.api.rtc.id.UserId
 import io.element.android.call.impl.audio.CallSoundEffect
+import io.element.android.call.impl.rtc.ReceiveProgress
 import io.element.android.call.test.A_ROOM_ID
 import io.element.android.call.test.A_USER_ID
 import io.element.android.call.test.FakeElementCallLifecycleListener
@@ -112,6 +113,24 @@ private val A_RECEIVE_STATS = MatrixRtcReceiveStats(
 @OptIn(ExperimentalCoroutinesApi::class)
 class DefaultElementCallControllerTest {
     @get:Rule val warmUpRule = WarmUpRule()
+
+    @Test
+    fun `receive progress expires frozen counters independently and resets on replacement`() {
+        val progress = ReceiveProgress()
+        val mic = MatrixRtcStreamRef(A_REMOTE_MEMBER_ID, MatrixRtcStreamKind.MICROPHONE)
+        val camera = mic.copy(kind = MatrixRtcStreamKind.CAMERA)
+        fun report(index: Long) = progress.update(
+            mapOf(mic to A_RECEIVE_STATS, camera to A_RECEIVE_STATS.copy(framesDecoded = index))
+        )
+        repeat(4) { assertThat(report(it.toLong()).getValue(mic).isStalled).isFalse() }
+        val stalled = report(4)
+        assertThat(stalled.getValue(mic).isStalled).isTrue()
+        assertThat(stalled.getValue(camera).isStalled).isFalse()
+        val resumed = progress.update(mapOf(mic to A_RECEIVE_STATS.copy(packetsReceived = 1_201)))
+        assertThat(resumed.getValue(mic).isStalled).isFalse()
+        progress.update(emptyMap())
+        assertThat(report(1).getValue(mic).isStalled).isFalse()
+    }
 
     @Test
     fun `a requested call waits for the microphone permission and tells the host it started`() = runTest {

@@ -211,17 +211,11 @@ internal fun StageCallTile(
                 }
             }
         } else {
-            if (backdropLevel != null) {
-                CallTileBackdrop(
-                    tile.userId.value,
-                    waiting = false,
-                    speech = if (appearance == CallTileAppearance.FullBleed) backdropLevel else 0f,
-                )
-            }
+            if (backdropLevel != null) CallTileBackdrop(tile.userId.value, waiting = false)
             Box(modifier = Modifier.fillMaxSize().offset(y = -avatarRaise), contentAlignment = Alignment.Center) {
                 // One to one, the picture fills the screen and has no edge for the speaking ring.
-                if (backdropLevel != null && !rememberReduceMotion()) {
-                    TileVoiceHalo(avatarSize, backdropLevel)
+                if (backdropLevel != null) {
+                    if (!rememberReduceMotion()) TileVoiceHalo(avatarSize, backdropLevel.voiceIntensity())
                 } else if (appearance == CallTileAppearance.FullBleed) {
                     SpeakingPulses(isSpeaking = tile.isActiveSpeaker, avatarSize = ElementCallAvatarSize.Spotlight)
                 }

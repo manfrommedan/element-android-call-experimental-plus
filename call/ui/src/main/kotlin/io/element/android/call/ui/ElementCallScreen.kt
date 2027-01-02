@@ -13,6 +13,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -30,6 +31,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
@@ -114,6 +116,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.element.android.call.api.ElementCallConnection
 import io.element.android.call.api.ElementCallHandRequestFailure
 import io.element.android.call.api.audio.CallAudioDeviceType
+import io.element.android.call.api.rtc.MatrixRtcStreamKind
+import io.element.android.call.api.rtc.MatrixRtcStreamRef
 import io.element.android.call.ui.preview.ElementCallPreview
 import io.element.android.call.ui.preview.PreviewsDayNight
 import io.element.android.call.ui.theme.ElementCallTheme
@@ -161,6 +165,15 @@ fun ElementCallScreen(
             // R43), so the stage is told how much of its bottom the bar covers and scrolls its last
             // row clear of it (R44).
             val nativeDock = state.isNativePlusEnabled && state.lobby == null
+            val canInspect = nativeDock && state.isDm && state.memberCount <= 2 && state.connection == ElementCallConnection.Connected &&
+                !state.isLeavingForPictureInPicture
+            var showReception by remember(canInspect, state.connectedAtElapsedMs) { mutableStateOf(false) }
+            val inspect = if (canInspect) {
+                Modifier.clickable(onClickLabel = stringResource(R.string.element_call_reception_android)) { showReception = true }
+            } else {
+                Modifier
+            }
+            if (showReception) ReceptionDialog(state, onDismiss = { showReception = false })
             val controlInsets = if (nativeDock) {
                 WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
             } else {
@@ -186,7 +199,8 @@ fun ElementCallScreen(
                 VideoDockLayout.Compact
             }
             val showLocalAudio = nativeDock && state.isDm && state.memberCount <= 2 && state.connection == ElementCallConnection.Connected &&
-                (!state.isCameraEnabled || state.isMicrophoneMuted) && maxHeight >= 360.dp && LocalDensity.current.fontScale <= 1.5f
+                (!state.isCameraEnabled || state.isMicrophoneMuted)
+            val compactAudio = maxHeight < 360.dp || LocalDensity.current.fontScale > 1.5f || availableWidth < 280.dp
             // The lobby's Join line sits under the bar, and the preview's frame stays clear of both (045 R9).
             val controlsClearance = when {
                 isLobbySplit -> bottomInset
@@ -244,7 +258,7 @@ fun ElementCallScreen(
                                 onLower = { state.eventSink(ElementCallScreenEvent.ToggleRaisedHand) },
                             )
                         }
-                        if (showLocalAudio) LocalAudioStatus(state)
+                        if (showLocalAudio) LocalAudioStatus(state, compact = compactAudio)
                         CallControlsBar(
                             state = state,
                             onExplainMicrophone = { isMicrophoneDialogShown = true },
@@ -298,6 +312,7 @@ fun ElementCallScreen(
             // background of its own, and it tells nothing worth the strip it takes (014 R8, as proposed).
             // One to one upright, it leaves with the top bar.
             CallSystemBars(isStatusBarHidden = isLandscape || isFullBleed && !state.isStageChromeVisible)
+            val keepMuteVisible = showLocalAudio && state.isMicrophoneMuted && !state.isStageChromeVisible && fullscreen == null
             val floatingInsets = FloatingInsets(
                 left = systemBars.calculateLeftPadding(LayoutDirection.Ltr),
                 top = when {
@@ -307,7 +322,11 @@ fun ElementCallScreen(
                     else -> 0.dp
                 },
                 right = if (isLobbySplit) 0.dp else systemBars.calculateRightPadding(LayoutDirection.Ltr),
-                bottom = if (state.isStageChromeVisible) controlsClearance else bottomInset,
+                bottom = when {
+                    state.isStageChromeVisible -> controlsClearance
+                    keepMuteVisible -> bottomInset + LOCAL_AUDIO_HEIGHT
+                    else -> bottomInset
+                },
             )
 
             Box(modifier = Modifier.fillMaxSize()) {
@@ -356,7 +375,7 @@ fun ElementCallScreen(
                                     .scrollable(rememberScrollableState { it }, Orientation.Vertical)
                                     .statusBarsPadding(),
                             ) {
-                                CallTopBar(state, modifier = Modifier.height(TOP_BAR_HEIGHT))
+                                CallTopBar(state, inspect, modifier = Modifier.height(TOP_BAR_HEIGHT))
                                 ScreenShareBanner(
                                     state = state,
                                     modifier = Modifier
@@ -396,7 +415,7 @@ fun ElementCallScreen(
                                         .height(statusBarTop + TOP_BAR_HEIGHT + TOP_SCRIM_EXTENT)
                                         .background(Brush.verticalGradient(listOf(ElementCallTheme.colors.controlsScrim, Color.Transparent))),
                                 )
-                                CallTopBar(state, modifier = Modifier.windowInsetsPadding(controlInsets))
+                                CallTopBar(state, inspect, modifier = Modifier.windowInsetsPadding(controlInsets))
                             }
                         }
                         // The banner is not chrome: it stays, and takes the top bar's place while that is away (R3).
@@ -458,6 +477,11 @@ fun ElementCallScreen(
                         ) {
                             controls(Modifier)
                         }
+                    }
+                }
+                if (keepMuteVisible && !state.isLeavingForPictureInPicture) {
+                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = bottomInset)) {
+                        LocalAudioStatus(state, compact = true)
                     }
                 }
                 // Over the stage, under what sits at its top: the duration, or the fullscreen tile's exit (034 R35).
@@ -617,7 +641,7 @@ internal fun rememberReduceMotion(): Boolean {
  * does the person in the spotlight stands in for it rather than leaving the bar blank.
  */
 @Composable
-private fun CallTopBar(state: ElementCallScreenState, modifier: Modifier = Modifier) {
+private fun CallTopBar(state: ElementCallScreenState, inspect: Modifier, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -675,6 +699,7 @@ private fun CallTopBar(state: ElementCallScreenState, modifier: Modifier = Modif
                 // Room for the buttons on both sides, so the title is centred on the screen rather
                 // than on what is left of it.
                 .padding(horizontal = TOP_BAR_BUTTON_ROOM)
+                .then(inspect)
                 .then(
                     if (directHeader) {
                         Modifier.callSurface(RoundedCornerShape(18.dp))
@@ -690,7 +715,14 @@ private fun CallTopBar(state: ElementCallScreenState, modifier: Modifier = Modif
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                if (peer != null && peer.hasVideo && peer.hasDetail && !peer.isMuted && !peer.isMediaInterrupted && !rememberReduceMotion()) {
+                if (peer != null && peer.hasDetail && peer.isMuted) {
+                    Icon(
+                        imageVector = ElementCallTheme.icons.microphoneOff,
+                        contentDescription = stringResource(R.string.element_call_peer_mic_off_android),
+                        tint = ElementCallTheme.colors.onOverlay,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else if (peer != null && peer.hasVideo && peer.hasDetail && !peer.isMediaInterrupted && !rememberReduceMotion()) {
                     VoiceMeter(peer.backdropLevel(true, state.audioLevels[peer.memberId]?.level)?.voiceIntensity() ?: 0f)
                 }
                 Text(
@@ -775,8 +807,45 @@ private fun CallDurationLabel(state: ElementCallScreenState, modifier: Modifier 
 }
 
 @Composable
+private fun ReceptionDialog(state: ElementCallScreenState, onDismiss: () -> Unit) {
+    val peer = state.tiles.firstOrNull { !it.isLocal && !it.isScreenShare && it.hasDetail && it.ring == null }
+    val audio = peer?.let { state.receiveStats[MatrixRtcStreamRef(it.memberId, MatrixRtcStreamKind.MICROPHONE)] }
+    val video = peer?.let { state.receiveStats[MatrixRtcStreamRef(it.memberId, MatrixRtcStreamKind.CAMERA)] }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.element_call_reception_android)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    when {
+                        peer?.isMuted == true -> stringResource(R.string.element_call_peer_mic_off_android)
+                        peer?.isMediaInterrupted == true || audio == null || audio.isStalled || audio.packetsReceived == 0L ->
+                            stringResource(R.string.element_call_no_audio_android)
+                        else -> stringResource(R.string.element_call_received_audio_android, audio.packetsReceived, audio.packetsLost.coerceAtLeast(0))
+                    }
+                )
+                Text(
+                    when {
+                        peer?.hasVideo == false -> stringResource(R.string.element_call_a11y_camera_off)
+                        peer?.isMediaInterrupted == true || video == null || video.isStalled || video.framesDecoded == 0L ->
+                            stringResource(R.string.element_call_no_video_android)
+                        else -> stringResource(R.string.element_call_received_video_android, video.framesDecoded)
+                    }
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.element_call_action_close)) }
+        },
+        containerColor = ElementCallTheme.colors.bgSubtlePrimary,
+        titleContentColor = ElementCallTheme.colors.textPrimary,
+        textContentColor = ElementCallTheme.colors.textPrimary,
+    )
+}
+
+@Composable
 private fun DurationAndOutput(state: ElementCallScreenState, compact: Boolean, modifier: Modifier = Modifier) {
-    val incoming = if (state.isNativePlusEnabled && state.memberCount <= 2) state.incomingMedia() else null
+    val incoming = if (state.isNativePlusEnabled && state.isDm && state.memberCount <= 2) state.incomingMedia() else null
     if (incoming != null && incoming != IncomingMedia.Received) {
         Text(
             text = stringResource(
@@ -978,10 +1047,17 @@ private fun Modifier.callSurface(shape: RoundedCornerShape): Modifier {
 private val LOCAL_AUDIO_HEIGHT = 32.dp
 
 @Composable
-private fun LocalAudioStatus(state: ElementCallScreenState) {
+private fun LocalAudioStatus(state: ElementCallScreenState, compact: Boolean) {
     val own = state.tiles.firstOrNull { it.isLocal && !it.isScreenShare }
     val sample = own?.let { state.audioLevels[it.memberId] }
     val muted = state.isMicrophoneMuted
+    val label = stringResource(
+        when {
+            muted -> R.string.element_call_a11y_microphone_muted
+            sample == null || sample.frameCount == 0L -> R.string.element_call_mic_pending_android
+            else -> R.string.element_call_mic_active_android
+        }
+    )
     Row(
         modifier = Modifier.height(LOCAL_AUDIO_HEIGHT).padding(horizontal = 12.dp).callSurface(CircleShape).padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -995,24 +1071,19 @@ private fun LocalAudioStatus(state: ElementCallScreenState) {
                 modifier = Modifier.size(16.dp),
             )
         }
-        if (!muted && sample != null && !rememberReduceMotion()) {
+        if (!compact && !muted && sample != null && !rememberReduceMotion()) {
             VoiceMeter(sample.level.voiceIntensity())
         } else {
             Icon(
                 if (muted) ElementCallTheme.icons.microphoneOff else ElementCallTheme.icons.microphoneOn,
-                contentDescription = null,
-                tint = ElementCallTheme.colors.onOverlay,
+                contentDescription = if (compact) label else null,
+                tint = if (muted) ElementCallTheme.colors.iconCritical else ElementCallTheme.colors.onOverlay,
                 modifier = Modifier.size(16.dp),
             )
         }
+        if (compact) return@Row
         Text(
-            text = stringResource(
-                when {
-                    muted -> R.string.element_call_a11y_microphone_muted
-                    sample == null || sample.frameCount == 0L -> R.string.element_call_mic_pending_android
-                    else -> R.string.element_call_mic_active_android
-                }
-            ),
+            text = label,
             style = ElementCallTheme.typography.bodySmMedium,
             color = ElementCallTheme.colors.onOverlay,
             maxLines = 1,
@@ -1093,12 +1164,16 @@ private fun CallControlsBar(
             DockControl(showCaptions, R.string.element_call_dock_camera_android) { CameraButton(state, isLoading) }
         }
         DockControl(showCaptions, R.string.element_call_dock_mic_android) {
+            val view = LocalView.current
             // Refused in the lobby, there is no microphone to mute (045 R27).
             val isMicrophoneRefused = (state.lobby as? ElementCallLobbyState.Ready)?.joinUnavailableReason == ElementCallLobbyJoinBlock.MICROPHONE_REFUSED
             RoundCallButton(
                 enabled = !isLoading,
                 looksDisabled = isMicrophoneRefused,
-                onClick = { if (isMicrophoneRefused) onExplainMicrophone() else state.eventSink(ElementCallScreenEvent.ToggleMicrophoneMuted) },
+                onClick = {
+                    if (state.isNativePlusEnabled) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    if (isMicrophoneRefused) onExplainMicrophone() else state.eventSink(ElementCallScreenEvent.ToggleMicrophoneMuted)
+                },
                 icon = if (state.isMicrophoneMuted || isMicrophoneRefused) ElementCallTheme.icons.microphoneOff else ElementCallTheme.icons.microphoneOn,
                 contentDescription = stringResource(
                     if (state.isMicrophoneMuted) R.string.element_call_a11y_unmute_microphone else R.string.element_call_a11y_mute_microphone
@@ -1124,12 +1199,16 @@ private fun CallControlsBar(
 
 @Composable
 private fun CameraButton(state: ElementCallScreenState, isLoading: Boolean) {
+    val view = LocalView.current
     // Refused in the lobby, it looks unavailable but still answers a tap, which asks or explains (045 R28, 042 C5).
     val isCameraRefused = (state.lobby as? ElementCallLobbyState.Ready)?.camera == ElementCallLobbyCamera.NOT_ALLOWED
     RoundCallButton(
         enabled = !isLoading,
         looksDisabled = isCameraRefused,
-        onClick = { state.eventSink(ElementCallScreenEvent.ToggleCamera) },
+        onClick = {
+            if (state.isNativePlusEnabled) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            state.eventSink(ElementCallScreenEvent.ToggleCamera)
+        },
         icon = if (state.isCameraEnabled) ElementCallTheme.icons.cameraOn else ElementCallTheme.icons.cameraOff,
         contentDescription = stringResource(
             if (state.isCameraEnabled) R.string.element_call_a11y_turn_camera_off else R.string.element_call_a11y_turn_camera_on

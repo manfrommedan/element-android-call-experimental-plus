@@ -34,6 +34,7 @@ import io.element.android.call.impl.rtc.media.AudioPlayback
 import io.element.android.call.impl.rtc.media.ScreenShareLifecycle
 import io.element.android.call.impl.rtc.media.ScreenVideoCapture
 import io.element.android.call.impl.util.runCatchingExceptions
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
@@ -57,6 +58,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.matrix.rtc.FfiAudioSourceConfig
 import org.matrix.rtc.FfiLocalTrack
 import org.matrix.rtc.FfiMediaConstraints
@@ -302,7 +304,7 @@ internal class RustMatrixRtcMediaSession(
      * slow collector skips superseded rosters rather than queueing them.
      */
     private fun pumpTiles() {
-        if (camera.effects != null) {
+        if (camera.enableEffects) {
             callScope.launch(dispatchers.io) {
                 // Includes revocation from Android's sharing indicator, not just the in-call button.
                 isScreenSharing.drop(1).collectLatest {
@@ -414,10 +416,13 @@ internal class RustMatrixRtcMediaSession(
         }
     }
 
+    private val reception = ReceiveProgress()
+
     private suspend fun pollReceiveStatsOnce() {
         // The members we play are the members with a microphone: opening their audio is what found out.
         val streams = streamsToPoll(composedTiles.value.filterNot { it.memberId == localMemberId }, playbackClaims.toSet())
         if (streams.isEmpty()) {
+            reception.update(emptyMap())
             _receiveStats.value = emptyMap()
             streamsWithoutStats.clear()
             return
@@ -426,10 +431,14 @@ internal class RustMatrixRtcMediaSession(
             runCatchingExceptions { mediaSession.receiveStatsFor(streams.map { it.map() }) }
                 .onFailure { Timber.w(it, "MatrixRTC: cannot read receive stats") }
                 .getOrNull()
-        } ?: return
+        } ?: run {
+            if (camera.enableEffects) _receiveStats.value = reception.update(emptyMap())
+            return
+        }
         // Null until the first RTCP report lands, which is not the same as zero.
         val stats = answered.associate { it.map() }
-        _receiveStats.value = stats.mapNotNull { (stream, streamStats) -> streamStats?.let { stream to it } }.toMap()
+        val samples = stats.mapNotNull { (stream, streamStats) -> streamStats?.let { stream to it } }.toMap()
+        _receiveStats.value = if (camera.enableEffects) reception.update(samples) else samples
         logReceiveStats(stats)
     }
 
@@ -600,6 +609,9 @@ internal class RustMatrixRtcMediaSession(
 
     override suspend fun publishMicrophone(muted: Boolean): Result<Unit> = runCatchingExceptions {
         if (microphoneTrack != null) return@runCatchingExceptions
+        // Seed before suspending: a tap during publication must win over the initial value.
+        _isMicrophoneMuted.value = muted
+        audioCapture.setMuted(muted)
         val track = withContext(ffiDispatcher) {
             mediaSession.publish(
                 FfiPublishOptions(
@@ -620,10 +632,12 @@ internal class RustMatrixRtcMediaSession(
         }
         microphoneTrack = track
         audioCapture.setTestToneEnabled(_isAudioTestToneEnabled.value)
-        audioCapture.start(track)
-        // Replayed onto the freshly published track: the publication above carried the mute to the
-        // transport, this is what carries it to the capturer and to isMicrophoneMuted.
-        setMicrophoneMuted(muted)
+        val firstFrame = if (camera.enableEffects) CompletableDeferred<Boolean>() else null
+        audioCapture.start(track, firstFrame)
+        setMicrophoneMuted(_isMicrophoneMuted.value)
+        if (firstFrame != null) {
+            check(withTimeoutOrNull(5_000) { firstFrame.await() } == true) { "Microphone did not produce audio" }
+        }
         Timber.d("MatrixRTC: publishing microphone as $localMemberId")
     }.onFailure {
         Timber.w(it, "MatrixRTC: failed to publish microphone")
@@ -847,6 +861,30 @@ internal fun playbackCandidates(order: List<MatrixRtcTileRef>, localMemberId: St
     order
         .filter { it.id.kind == MatrixRtcTileKind.PERSON && it.id.memberId != localMemberId }
         .mapTo(mutableSetOf()) { it.id.memberId }
+
+/** Owned by the existing one-second stats loop. Ignore repeated RTCP reports and short DTX gaps. */
+internal class ReceiveProgress {
+    private class Counter(var value: Long, var repeats: Int = 0)
+    private val counters = mutableMapOf<MatrixRtcStreamRef, Counter>()
+
+    fun update(samples: Map<MatrixRtcStreamRef, MatrixRtcReceiveStats>): Map<MatrixRtcStreamRef, MatrixRtcReceiveStats> {
+        counters.keys.retainAll(samples.keys)
+        return samples.mapValues { (stream, sample) ->
+            val value = when (stream.kind) {
+                MatrixRtcStreamKind.CAMERA, MatrixRtcStreamKind.SCREEN_SHARE -> sample.framesDecoded
+                else -> sample.packetsReceived
+            }
+            val counter = counters[stream]
+            if (counter == null || counter.value != value) {
+                counters[stream] = Counter(value)
+                sample
+            } else {
+                counter.repeats = (counter.repeats + 1).coerceAtMost(4)
+                if (counter.repeats == 4 && value > 0) sample.copy(isStalled = true) else sample
+            }
+        }
+    }
+}
 
 internal suspend fun onMicrophoneStarted(
     memberId: String,

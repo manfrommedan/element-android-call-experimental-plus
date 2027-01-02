@@ -12,6 +12,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import io.element.android.call.api.rtc.MatrixRtcAudioLevel
 import io.element.android.call.impl.util.runCatchingExceptions
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -93,9 +94,14 @@ internal class AudioCapture(
     }
 
     @Suppress("LoopWithTooManyJumpStatements")
-    fun start(track: FfiLocalTrack) {
+    fun start(track: FfiLocalTrack, firstFrame: CompletableDeferred<Boolean>? = null) {
         if (recorder != null) return
-        val newRecorder = Recorder(openMicrophone() ?: return)
+        val microphone = openMicrophone()
+        if (microphone == null) {
+            firstFrame?.complete(false)
+            return
+        }
+        val newRecorder = Recorder(microphone)
 
         // On a thread of its own at audio priority, see audioDispatcher. Capture had the milder half
         // of the problem - the record buffer holds 100 ms - but it is the same loop on the same pool.
@@ -107,6 +113,7 @@ internal class AudioCapture(
             val frame = ByteArray(AudioFormat.BYTES_PER_FRAME)
             val samples = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
             var shortReads = 0
+            var pending = firstFrame
             while (isActive) {
                 // Stops on a released record rather than reading from one: the read and the release
                 // are mutually exclusive, so this can only be RELEASED once the record is really gone.
@@ -142,7 +149,11 @@ internal class AudioCapture(
                 // is exactly the question a silent call raises. The meter reads the bytes directly;
                 // `samples` remains only because the tone generator needs to write shorts.
                 meter.onFrame(frame)
-                if (muted.get()) continue
+                if (muted.get()) {
+                    pending?.complete(true)
+                    pending = null
+                    continue
+                }
 
                 track.captureAudio(
                     FfiAudioFrame(
@@ -152,11 +163,16 @@ internal class AudioCapture(
                         samplesPerChannel = AudioFormat.SAMPLES_PER_FRAME.toUInt(),
                     )
                 )
+                pending?.complete(true)
+                pending = null
             }
         }
         // Closed on completion rather than in stop(): stop does not wait for the loop, and the
         // thread has to outlive the read that stop is letting finish.
-        newJob.invokeOnCompletion { dispatcher.close() }
+        newJob.invokeOnCompletion {
+            firstFrame?.complete(false)
+            dispatcher.close()
+        }
         // Attached before the recorder is reachable, so nothing can release it without a job to
         // cancel - and if stop() already ran, attach cancels the job it was handed.
         newRecorder.attach(newJob)

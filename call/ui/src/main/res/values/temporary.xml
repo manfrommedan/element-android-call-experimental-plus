@@ -5,6 +5,12 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_reception_android">Incoming audio and video</string>
+    <string name="element_call_peer_mic_off_android">Their microphone is off</string>
+    <string name="element_call_no_audio_android">No incoming audio</string>
+    <string name="element_call_no_video_android">No incoming video</string>
+    <string name="element_call_received_audio_android">Audio packets received: %1$d\nLost: %2$d</string>
+    <string name="element_call_received_video_android">Video frames decoded: %1$d</string>
     <string name="element_call_mic_pending_android">Checking microphone…</string>
     <string name="element_call_mic_active_android">Microphone on</string>
     <string name="element_call_peer_muted_android">Their mic and camera are off</string>

@@ -274,20 +274,12 @@ private fun CallScreenWindow(
         isLeavingForPictureInPicture = isLeavingForPictureInPicture,
     )
     if (confirmCamera && current.isMaximized && !isLeavingForPictureInPicture) {
-        AlertDialog(
-            onDismissRequest = { confirmCamera = false },
-            title = { Text(stringResource(R.string.element_call_confirm_video_android)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmCamera = false
-                    permissions.requestCamera()
-                }) { Text(stringResource(R.string.element_call_a11y_turn_camera_on)) }
+        CameraConsentDialog(
+            onDismiss = { confirmCamera = false },
+            onConfirm = {
+                confirmCamera = false
+                permissions.requestCamera()
             },
-            dismissButton = {
-                TextButton(onClick = { confirmCamera = false }) { Text(stringResource(R.string.element_call_action_cancel)) }
-            },
-            containerColor = ElementCallTheme.colors.bgSubtlePrimary,
-            titleContentColor = ElementCallTheme.colors.textPrimary,
         )
     }
     if (permissions.isCameraRefusedDialogVisible) {
@@ -306,6 +298,22 @@ private fun CallScreenWindow(
     } else if (current.isMaximized) {
         BackHandler(onBack = onMinimize)
     }
+}
+
+@Composable
+fun CameraConsentDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.element_call_confirm_video_android)) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text(stringResource(R.string.element_call_a11y_turn_camera_on)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.element_call_action_cancel)) }
+        },
+        containerColor = ElementCallTheme.colors.bgSubtlePrimary,
+        titleContentColor = ElementCallTheme.colors.textPrimary,
+    )
 }
 
 internal class CallPermissions(

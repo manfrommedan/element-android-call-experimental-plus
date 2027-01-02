@@ -6,6 +6,12 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_reception_android">Входящий звук и видео</string>
+    <string name="element_call_peer_mic_off_android">Микрофон собеседника выключен</string>
+    <string name="element_call_no_audio_android">Звук не поступает</string>
+    <string name="element_call_no_video_android">Видео не поступает</string>
+    <string name="element_call_received_audio_android">Получено аудиопакетов: %1$d\nПотеряно: %2$d</string>
+    <string name="element_call_received_video_android">Декодировано видеокадров: %1$d</string>
     <string name="element_call_mic_pending_android">Проверяем микрофон…</string>
     <string name="element_call_mic_active_android">Микрофон включён</string>
     <string name="element_call_peer_muted_android">Собеседник без звука и видео</string>

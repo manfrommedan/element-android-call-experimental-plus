@@ -41,6 +41,8 @@ class CallTileBackdropTest {
             .isEqualTo(IncomingMedia.Received)
         val audio = state.copy(receiveStats = persistentMapOf(mic to aReceiveStats()))
         assertThat(audio.incomingMedia()).isEqualTo(IncomingMedia.Received)
+        val stale = audio.copy(receiveStats = persistentMapOf(mic to aReceiveStats().copy(isStalled = true)))
+        assertThat(stale.incomingMedia()).isEqualTo(IncomingMedia.Interrupted)
         assertThat(audio.copy(tiles = persistentListOf(tile.copy(isMuted = true))).incomingMedia()).isEqualTo(IncomingMedia.BothOff)
         assertThat(audio.copy(tiles = persistentListOf(tile.copy(mediaState = CallTileMediaState.RECONNECTING))).incomingMedia())
             .isEqualTo(IncomingMedia.Interrupted)
