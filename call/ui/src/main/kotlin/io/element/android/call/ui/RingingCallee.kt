@@ -42,6 +42,12 @@ internal fun RingingCallee(tile: CallTileData, modifier: Modifier = Modifier, sh
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
+        if (showBackdrop && !isNotSent) {
+            ElementCallTheme.style.ringingContent?.let {
+                it()
+                return@Box
+            }
+        }
         if (showBackdrop) CallTileBackdrop(tile.userId.value, waiting = true)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             ElementCallAvatar(userId = tile.userId, roomMember = tile.roomMember, size = ElementCallAvatarSize.Spotlight)

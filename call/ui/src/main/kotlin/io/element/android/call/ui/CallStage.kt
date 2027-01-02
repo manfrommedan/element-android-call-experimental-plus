@@ -16,7 +16,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -646,7 +645,6 @@ internal fun CallStage(
                         CameraTileButton(
                             icon = ImageVector.vectorResource(R.drawable.ic_element_call_swap_video),
                             description = stringResource(R.string.element_call_a11y_swap_camera_tiles_android),
-                            floating = true,
                             onClick = swapVideo,
                             modifier = Modifier.align(Alignment.TopStart),
                         )
@@ -661,7 +659,6 @@ internal fun CallStage(
                         CameraTileButton(
                             icon = ElementCallTheme.icons.switchCamera,
                             busy = state.isSwitchingCamera,
-                            floating = state.isNativePlusEnabled && isFloating,
                             description = stringResource(R.string.element_call_a11y_switch_camera),
                             onClick = { state.eventSink(ElementCallScreenEvent.SwitchCamera) },
                             modifier = Modifier.align(Alignment.BottomEnd).padding(
@@ -943,45 +940,29 @@ internal fun Float.quantisedToPowerOfTwo(): Int = when {
  * any smaller size, so the visible circle is the design's and the target is still the accessible one.
  */
 @Composable
-private fun CameraTileButton(
-    icon: ImageVector,
-    description: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    busy: Boolean = false,
-    floating: Boolean = false,
-) {
-    val colors = ElementCallTheme.colors
+private fun CameraTileButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier, busy: Boolean = false) {
     IconButton(
         onClick = onClick,
         enabled = !busy,
         modifier = modifier,
         colors = IconButtonDefaults.iconButtonColors(
-            containerColor = if (floating) colors.overlayScrim.copy(alpha = 0f) else colors.overlayScrim,
+            containerColor = ElementCallTheme.colors.overlayScrim,
             contentColor = ElementCallTheme.colors.onOverlay,
         ),
     ) {
-        val face = if (floating) {
-            val shape = RoundedCornerShape(12.dp)
-            Modifier.size(32.dp).background(colors.overlayScrim, shape).border(1.dp, colors.onOverlay.copy(alpha = 0.25f), shape)
+        if (busy && !rememberReduceMotion()) {
+            val label = stringResource(R.string.element_call_switching_android)
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp).clearAndSetSemantics { contentDescription = label },
+                strokeWidth = 2.dp,
+                color = ElementCallTheme.colors.onOverlay,
+            )
         } else {
-            Modifier
-        }
-        Box(face, contentAlignment = Alignment.Center) {
-            if (busy && !rememberReduceMotion()) {
-                val label = stringResource(R.string.element_call_switching_android)
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp).clearAndSetSemantics { contentDescription = label },
-                    strokeWidth = 2.dp,
-                    color = colors.onOverlay,
-                )
-            } else {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = if (busy) stringResource(R.string.element_call_switching_android) else description,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = if (busy) stringResource(R.string.element_call_switching_android) else description,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }

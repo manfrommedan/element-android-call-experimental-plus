@@ -29,6 +29,8 @@ data class ElementCallStyle(
     val icons: ElementCallIcons,
     /** Draws an avatar for a participant at the given size. */
     val avatar: @Composable (ElementCallAvatarData, Dp) -> Unit,
+    /** Optional host identity and background behind the live self-view while a direct call rings. */
+    val ringingContent: (@Composable () -> Unit)? = null,
 )
 
 /**

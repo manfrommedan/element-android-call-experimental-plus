@@ -8,11 +8,8 @@
 package io.element.android.call.ui
 
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.google.common.truth.Truth.assertThat
-import io.element.android.call.ui.theme.ElementCallColors
 import org.junit.Test
 
 /**
@@ -21,30 +18,6 @@ import org.junit.Test
  * approximate them. Rules cited by ID.
  */
 class CallStageLayoutTest {
-    @Test
-    fun `dock leaves room for the end button after independent pixel rounding`() {
-        for (dpi in 120..640) {
-            with(Density(dpi / 160f)) {
-                for (width in listOf(196, 304, 360, 600)) {
-                    val dock = videoDockLayout(width.dp, 640.dp, landscape = false, fontScale = 1f)
-                    val panels = if (dock == VideoDockLayout.Wide) 2 else 1
-                    val columns = if (dock == VideoDockLayout.Narrow) 2 else 4 / panels
-                    val panel = 2 * dock.panelPadding.roundToPx() + columns * dock.cellWidth.roundToPx() + (columns - 1) * dock.spacing.roundToPx()
-                    val total = 2 * dock.margin.roundToPx() + panels * (panel + dock.panelGap.roundToPx()) + dock.endWidth.roundToPx()
-                    assertThat(total).isAtMost(width.dp.roundToPx())
-                }
-            }
-        }
-    }
-
-    @Test
-    fun `hang up caption remains readable at the lightest gradient stop`() {
-        val colors = ElementCallColors.Dark
-        val background = hangUpFill(colors.hangUp)
-        assertThat(background.alpha).isEqualTo(1f)
-        assertThat((colors.onOverlay.luminance() + 0.05f) / (background.luminance() + 0.05f)).isAtLeast(4.5f)
-    }
-
     @Test
     fun `video controls adapt to usable space and text scaling`() {
         fun dock(width: Int, height: Int = 640, fontScale: Float = 1f) = videoDockLayout(width.dp, height.dp, width > height, fontScale)
@@ -57,7 +30,7 @@ class CallStageLayoutTest {
         assertThat(dock(304)).isEqualTo(VideoDockLayout.Compact)
         assertThat(dock(303)).isEqualTo(VideoDockLayout.Narrow)
         assertThat(dock(240)).isEqualTo(VideoDockLayout.Narrow)
-        assertThat(dock(1024, 720)).isEqualTo(VideoDockLayout.Wide)
+        assertThat(dock(1024, 720)).isEqualTo(VideoDockLayout.Compact)
         assertThat(dock(1024, 720, fontScale = 1.5f)).isEqualTo(VideoDockLayout.Compact)
         assertThat(dock(600, 499)).isEqualTo(VideoDockLayout.Compact)
     }
