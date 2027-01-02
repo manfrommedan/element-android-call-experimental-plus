@@ -100,6 +100,9 @@ interface MatrixRtcMediaSession : AutoCloseable {
      */
     val isMicrophoneMuted: StateFlow<Boolean>
 
+    /** A terminal capture failure, distinct from a user mute or quiet room. */
+    val microphoneCaptureFailed: StateFlow<Boolean>? get() = null
+
     /** Whether we are publishing a synthetic tone in place of the microphone, see [setAudioTestToneEnabled]. */
     val isAudioTestToneEnabled: StateFlow<Boolean>
 
@@ -107,6 +110,9 @@ interface MatrixRtcMediaSession : AutoCloseable {
      * Whether our camera is capturing and publishing, see [setCameraEnabled].
      */
     val isCameraEnabled: StateFlow<Boolean>
+
+    /** A projection change stopped capture and reopening the same lens failed. */
+    val cameraRecoveryFailed: StateFlow<Boolean>? get() = null
 
     /**
      * Whether the camera in use faces the user, see [switchCamera].
@@ -309,6 +315,8 @@ data class MatrixRtcReceiveStats(
     val codec: String?,
     /** No new packets (audio) or decoded frames (video) across several consecutive reports. */
     val isStalled: Boolean = false,
+    /** Loss over the last measured receive interval, not since the beginning of the call. */
+    val intervalLossPercent: Double? = null,
 ) {
     /**
      * Share of played-out audio that was invented rather than received, 0f..1f.

@@ -6,12 +6,19 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_camera_recovery_failed_android">Не удалось восстановить камеру. Попробуйте включить её снова.</string>
+    <string name="element_call_waiting_audio_android">Ждём звук…</string>
+    <string name="element_call_waiting_video_android">Ждём видео…</string>
     <string name="element_call_reception_android">Входящий звук и видео</string>
     <string name="element_call_peer_mic_off_android">Микрофон собеседника выключен</string>
     <string name="element_call_no_audio_android">Звук не поступает</string>
     <string name="element_call_no_video_android">Видео не поступает</string>
-    <string name="element_call_received_audio_android">Получено аудиопакетов: %1$d\nПотеряно: %2$d</string>
-    <string name="element_call_received_video_android">Декодировано видеокадров: %1$d</string>
+    <string name="element_call_received_audio_android">Звук поступает</string>
+    <string name="element_call_received_video_android">Видео поступает</string>
+    <string name="element_call_audio_quality_android">Звук поступает\nДжиттер: %1$.0f мс · Потери пакетов: %2$.1f%%</string>
+    <string name="element_call_mic_failed_android">Микрофон недоступен</string>
+    <string name="element_call_switch_failed_android">Не удалось переключить камеру</string>
+    <string name="element_call_switching_android">Переключаем камеру…</string>
     <string name="element_call_mic_pending_android">Проверяем микрофон…</string>
     <string name="element_call_mic_active_android">Микрофон включён</string>
     <string name="element_call_peer_muted_android">Собеседник без звука и видео</string>

@@ -14,6 +14,7 @@ import io.element.android.call.api.rtc.MatrixRtcAudioLevel
 import io.element.android.call.impl.util.runCatchingExceptions
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -38,6 +39,7 @@ import android.media.AudioFormat as AndroidAudioFormat
 internal class AudioCapture(
     private val scope: CoroutineScope,
     onLevel: (MatrixRtcAudioLevel) -> Unit = {},
+    private val onCaptureFailed: (() -> Unit)? = null,
 ) {
     private val muted = AtomicBoolean(false)
     private val testTone = AtomicBoolean(false)
@@ -94,6 +96,7 @@ internal class AudioCapture(
     }
 
     @Suppress("LoopWithTooManyJumpStatements")
+    @Synchronized
     fun start(track: FfiLocalTrack, firstFrame: CompletableDeferred<Boolean>? = null) {
         if (recorder != null) return
         val microphone = openMicrophone()
@@ -106,7 +109,7 @@ internal class AudioCapture(
         // On a thread of its own at audio priority, see audioDispatcher. Capture had the milder half
         // of the problem - the record buffer holds 100 ms - but it is the same loop on the same pool.
         val dispatcher = audioDispatcher("MatrixRtcAudioIn")
-        val newJob = scope.launch(dispatcher) {
+        val newJob = scope.launch(dispatcher, start = CoroutineStart.LAZY) {
             // One frame of PCM16, held as the bytes the FFI takes. The short view is over the same
             // memory, so metering and the test tone cost no conversion and the frame crosses the
             // boundary without being copied or boxed.
@@ -155,14 +158,17 @@ internal class AudioCapture(
                     continue
                 }
 
-                track.captureAudio(
-                    FfiAudioFrame(
-                        data = frame,
-                        sampleRate = AudioFormat.SAMPLE_RATE.toUInt(),
-                        numChannels = AudioFormat.CHANNEL_COUNT.toUInt(),
-                        samplesPerChannel = AudioFormat.SAMPLES_PER_FRAME.toUInt(),
+                val sent = runCatchingExceptions {
+                    track.captureAudio(
+                        FfiAudioFrame(
+                            data = frame,
+                            sampleRate = AudioFormat.SAMPLE_RATE.toUInt(),
+                            numChannels = AudioFormat.CHANNEL_COUNT.toUInt(),
+                            samplesPerChannel = AudioFormat.SAMPLES_PER_FRAME.toUInt(),
+                        )
                     )
-                )
+                }
+                if (sent.isFailure) break
                 pending?.complete(true)
                 pending = null
             }
@@ -172,11 +178,13 @@ internal class AudioCapture(
         newJob.invokeOnCompletion {
             firstFrame?.complete(false)
             dispatcher.close()
+            if (!newJob.isCancelled && scope.isActive) onCaptureFailed?.invoke()
         }
         // Attached before the recorder is reachable, so nothing can release it without a job to
         // cancel - and if stop() already ran, attach cancels the job it was handed.
         newRecorder.attach(newJob)
         recorder = newRecorder
+        newJob.start()
     }
 
     /**
@@ -192,6 +200,7 @@ internal class AudioCapture(
         }
     }
 
+    @Synchronized
     fun stop() {
         recorder?.release()
         recorder = null
@@ -218,6 +227,8 @@ internal class AudioCapture(
         private val lock = Any()
         private var job: Job? = null
         private var isReleased = false
+        private val recovery = MicrophoneRecovery()
+        private val replaceRecorder = ::replace
 
         fun attach(job: Job) = synchronized(lock) {
             if (isReleased) job.cancel() else this.job = job
@@ -228,21 +239,25 @@ internal class AudioCapture(
             if (isReleased) return RELEASED
             // Caught rather than thrown: capture failing should end capture, not the call and not the
             // process. An unsupervised coroutine throwing here takes the whole app down.
-            runCatchingExceptions {
+            val result = runCatchingExceptions {
                 readPcmFrame(
                     size = frame.size,
                     read = { offset, count -> checkNotNull(record).read(frame, offset, count) },
-                    recover = {
-                        Timber.w("MatrixRTC: replacing invalidated microphone recorder")
-                        record?.release()
-                        record = null
-                        record = openMicrophone()
-                        record != null
-                    },
+                    recover = { onCaptureFailed == null && replace() },
                 )
-            }
-                .onFailure { Timber.w(it, "MatrixRTC: audio read failed, stopping capture") }
-                .getOrDefault(RELEASED)
+            }.getOrDefault(AudioRecord.ERROR)
+            if (onCaptureFailed == null) return result
+            recovery.afterRead(result, frame.size, replaceRecorder)
+        }
+
+        private fun replace(): Boolean {
+            Timber.w("MatrixRTC: replacing failed microphone recorder")
+            return runCatchingExceptions {
+                record?.release()
+                record = null
+                record = openMicrophone()
+                record != null
+            }.getOrDefault(false)
         }
 
         fun release() {
@@ -270,6 +285,27 @@ internal class AudioCapture(
         /** A 440 Hz tone at roughly -12 dBFS: obvious on a meter, and obvious in an earpiece. */
         const val TONE_HZ = 440.0
         const val TONE_AMPLITUDE = 8_192.0
+    }
+}
+
+/** Allow one replacement per outage. A second attempt needs a full second of healthy PCM first. */
+internal class MicrophoneRecovery {
+    private var replaced = false
+    private var healthy = 0
+    private var empty = 0
+
+    fun afterRead(count: Int, expected: Int, replace: () -> Boolean): Int {
+        if (count == expected) {
+            empty = 0
+            if (replaced && ++healthy >= 100) replaced = false
+            return count
+        }
+        healthy = 0
+        if (count >= 0 && ++empty < 100) return count
+        empty = 0
+        if (replaced || count == AudioRecord.ERROR_BAD_VALUE || !replace()) return AudioRecord.ERROR
+        replaced = true
+        return 0
     }
 }
 

@@ -13,6 +13,31 @@ import org.junit.Test
 
 class AudioCaptureTest {
     @Test
+    fun `a silent recorder gets one replacement and only healthy frames rearm recovery`() {
+        val recovery = MicrophoneRecovery()
+        var retries = 0
+        fun read(bytes: Int) = recovery.afterRead(bytes, 960) {
+            retries++
+            true
+        }
+        repeat(99) { read(0) }
+        assertThat(retries).isEqualTo(0)
+        assertThat(read(0)).isEqualTo(0)
+        assertThat(retries).isEqualTo(1)
+        repeat(99) { read(960) }
+        assertThat(read(AudioRecord.ERROR_DEAD_OBJECT)).isEqualTo(AudioRecord.ERROR)
+        assertThat(retries).isEqualTo(1)
+        repeat(100) { read(960) }
+        assertThat(read(AudioRecord.ERROR_INVALID_OPERATION)).isEqualTo(0)
+        assertThat(retries).isEqualTo(2)
+    }
+
+    @Test
+    fun `a failed replacement ends capture instead of retrying forever`() {
+        assertThat(MicrophoneRecovery().afterRead(AudioRecord.ERROR, 960) { false }).isEqualTo(AudioRecord.ERROR)
+    }
+
+    @Test
     fun `short reads complete a single frame without restarting capture`() {
         val requests = mutableListOf<Pair<Int, Int>>()
         val read = readPcmFrame(960, { offset, size ->

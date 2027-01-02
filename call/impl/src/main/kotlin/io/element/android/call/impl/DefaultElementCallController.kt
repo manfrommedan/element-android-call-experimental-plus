@@ -833,6 +833,11 @@ internal class DefaultElementCallController(
             val session = mutex.withLock {
                 val current = _state.value ?: return@launch
                 if (current.attemptId != attemptId || current.connection == ElementCallConnection.Ended) return@launch
+                if (explicit && current.callData.isNativePlusEnabled &&
+                    (!current.isMaximized || _isInPictureInPicture.value || _pictureInPictureEntry.value != null)
+                ) {
+                    return@launch
+                }
                 if (!explicit || !current.isCameraPermissionGranted) {
                     val target = runCatchingExceptions { applyCameraPermission(granted) }.getOrElse {
                         Timber.w("ElementCall: camera service upgrade failed (%s)", it.javaClass.simpleName)
@@ -886,6 +891,7 @@ internal class DefaultElementCallController(
             // is the only place the intent lives, and runCall publishes the microphone in that state
             // rather than unmuting the user who muted themselves while it connected. Once the call is
             // up the observer hands the same value straight back.
+            if (!muted && _state.value?.microphoneCaptureFailed == true) return@launch
             updateState { it.copy(isMicrophoneMuted = muted) }
             call?.setMicrophoneMuted(muted)
         }
@@ -994,11 +1000,25 @@ internal class DefaultElementCallController(
     }
 
     override fun switchCamera() {
-        val attemptId = _state.value?.attemptId ?: return
+        val current = _state.value ?: return
+        val attemptId = current.attemptId ?: return
+        if (current.callData.isNativePlusEnabled) {
+            // A concurrent audio meter update must not eat the tap.
+            while (true) {
+                val latest = _state.value ?: return
+                if (latest.attemptId != attemptId || latest.isSwitchingCamera || !latest.isCameraEnabled) return
+                if (_state.compareAndSet(latest, latest.copy(isSwitchingCamera = true, cameraSwitchFailed = false))) break
+            }
+        }
         scope.launch {
             val call = call
             if (_state.value?.attemptId != attemptId) return@launch
-            if (call != null) call.switchCamera() else camera?.switchCamera()
+            val result = if (call != null) call.switchCamera() else camera?.switchCamera()
+            if (current.callData.isNativePlusEnabled) {
+                updateState {
+                    if (it.attemptId != attemptId) it else it.copy(isSwitchingCamera = false, cameraSwitchFailed = result?.isSuccess != true)
+                }
+            }
         }
     }
 
@@ -1464,6 +1484,13 @@ internal class DefaultElementCallController(
         }
         observe { call.receiveStats.collect { value -> updateState { it.copy(receiveStats = value.toImmutableMap()) } } }
         observe { call.isMicrophoneMuted.collect { value -> updateState { it.copy(isMicrophoneMuted = value) } } }
+        call.microphoneCaptureFailed?.let { failures ->
+            observe {
+                failures.collect { failed ->
+                    updateState { it.copy(microphoneCaptureFailed = failed) }
+                }
+            }
+        }
         observe { call.isAudioTestToneEnabled.collect { value -> updateState { it.copy(isAudioTestToneEnabled = value) } } }
         val initial = _state.value
         if (initial?.callData?.isNativePlusEnabled == true) {
@@ -1480,6 +1507,13 @@ internal class DefaultElementCallController(
             }
         }
         observe { call.isCameraEnabled.collect { value -> updateState { it.copy(isCameraEnabled = value) } } }
+        call.cameraRecoveryFailed?.let { failures ->
+            observe {
+                failures.collect { failed ->
+                    updateState { it.copy(cameraRecoveryFailed = failed) }
+                }
+            }
+        }
         // Observed rather than set when we ask, because the user can end a share from the system's
         // cast notification without the app being involved at all - so this flag has a source of
         // truth outside anything we called.

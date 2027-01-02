@@ -29,7 +29,7 @@ internal val ElementCallScreenState.showsGroupCountInTitle: Boolean
     get() = isNativePlusEnabled && !isDm && memberCount > 0 && connection == ElementCallConnection.Connected &&
         !isLeavingForPictureInPicture && isStageChromeVisible
 
-internal enum class IncomingMedia { Waiting, Interrupted, BothOff, Received }
+internal enum class IncomingMedia { Waiting, WaitingAudio, WaitingVideo, Interrupted, AudioStalled, VideoStalled, BothOff, Received }
 
 /** Transport counters prove reception, not delivery of our own microphone to the peer. */
 internal fun ElementCallScreenState.incomingMedia(): IncomingMedia {
@@ -39,10 +39,15 @@ internal fun ElementCallScreenState.incomingMedia(): IncomingMedia {
     if (peer.isMuted && !peer.hasVideo) return IncomingMedia.BothOff
     val audio = if (peer.isMuted) null else receiveStats[MatrixRtcStreamRef(peer.memberId, MatrixRtcStreamKind.MICROPHONE)]
     val video = if (peer.hasVideo) receiveStats[MatrixRtcStreamRef(peer.memberId, MatrixRtcStreamKind.CAMERA)] else null
+    val audioLive = audio != null && !audio.isStalled && audio.packetsReceived > 0
+    val videoLive = video != null && !video.isStalled && video.framesDecoded > 0
     return when {
-        audio != null && !audio.isStalled && audio.packetsReceived > 0 -> IncomingMedia.Received
-        video != null && !video.isStalled && video.framesDecoded > 0 -> IncomingMedia.Received
+        videoLive && audio?.isStalled == true -> IncomingMedia.AudioStalled
+        audioLive && video?.isStalled == true -> IncomingMedia.VideoStalled
         audio?.isStalled == true || video?.isStalled == true -> IncomingMedia.Interrupted
+        videoLive && !peer.isMuted && !audioLive -> IncomingMedia.WaitingAudio
+        audioLive && peer.hasVideo && !videoLive -> IncomingMedia.WaitingVideo
+        audioLive || videoLive -> IncomingMedia.Received
         else -> IncomingMedia.Waiting
     }
 }
@@ -91,6 +96,8 @@ data class ElementCallScreenState(
     val isFrontCamera: Boolean,
     /** Whether there is another camera to switch to; without, our tile has no switch button (019 R24). */
     val isCameraSwitchAvailable: Boolean,
+    val isSwitchingCamera: Boolean = false,
+    val microphoneCaptureFailed: Boolean = false,
     /**
      * Whether the camera permission has been granted. False also covers "never asked" - the camera is
      * only requested when the user reaches for it, so the two are the same thing as far as the screen

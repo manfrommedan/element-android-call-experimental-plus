@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flow
@@ -101,6 +102,8 @@ internal class RustMatrixRtcMediaSession(
 
     private val _isCameraEnabled = MutableStateFlow(false)
     override val isCameraEnabled: StateFlow<Boolean> = _isCameraEnabled
+    private val recoveryFailure = MutableStateFlow(false)
+    override val cameraRecoveryFailed = recoveryFailure.asStateFlow()
 
     override val isFrontCamera: StateFlow<Boolean> = camera.isFrontFacing
 
@@ -237,7 +240,24 @@ internal class RustMatrixRtcMediaSession(
     private val playbackClaims = ConcurrentHashMap.newKeySet<String>()
     private val playbackCommands = Mutex()
 
-    private val audioCapture = AudioCapture(callScope, onLevel = { publishAudioLevel(localMemberId, it) })
+    private val captureFailure = MutableStateFlow(false)
+    override val microphoneCaptureFailed = captureFailure.asStateFlow()
+    private val audioCapture = AudioCapture(
+        callScope,
+        onLevel = { publishAudioLevel(localMemberId, it) },
+        onCaptureFailed = if (camera.enableEffects) ::onMicrophoneFailure else null,
+    )
+
+    private fun onMicrophoneFailure() {
+        captureFailure.value = true
+        _isMicrophoneMuted.value = true
+        _audioLevels.update { it - localMemberId }
+        callScope.launch(dispatchers.io) {
+            runCatchingExceptions { audioCapture.stop() }
+            setMicrophoneMuted(true)
+        }
+    }
+
     private val audioPlayback = AudioPlayback(callScope, onLevel = ::publishAudioLevel)
     private var microphoneTrack: FfiLocalTrack? = null
 
@@ -309,7 +329,14 @@ internal class RustMatrixRtcMediaSession(
                 // Includes revocation from Android's sharing indicator, not just the in-call button.
                 isScreenSharing.drop(1).collectLatest {
                     if (isCameraEnabled.value) {
-                        camera.checkAfterProjectionChange { _isCameraEnabled.value = false }
+                        camera.checkAfterProjectionChange {
+                            cameraCommands.withLock {
+                                if (!camera.isCapturing.value && _isCameraEnabled.value) {
+                                    recoveryFailure.value = true
+                                    changeCamera(false)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -432,13 +459,15 @@ internal class RustMatrixRtcMediaSession(
                 .onFailure { Timber.w(it, "MatrixRTC: cannot read receive stats") }
                 .getOrNull()
         } ?: run {
-            if (camera.enableEffects) _receiveStats.value = reception.update(emptyMap())
+            // Missing telemetry says nothing about RTP progress. Preserve the baseline so an
+            // identical report after this gap cannot bring a frozen track back to life.
+            if (camera.enableEffects) _receiveStats.value = emptyMap()
             return
         }
         // Null until the first RTCP report lands, which is not the same as zero.
         val stats = answered.associate { it.map() }
         val samples = stats.mapNotNull { (stream, streamStats) -> streamStats?.let { stream to it } }.toMap()
-        _receiveStats.value = if (camera.enableEffects) reception.update(samples) else samples
+        _receiveStats.value = if (camera.enableEffects) reception.update(samples, streams.toSet()) else samples
         logReceiveStats(stats)
     }
 
@@ -644,6 +673,7 @@ internal class RustMatrixRtcMediaSession(
     }
 
     override suspend fun setMicrophoneMuted(muted: Boolean) {
+        if (!muted && captureFailure.value) return
         _isMicrophoneMuted.value = muted
         audioCapture.setMuted(muted)
         // Both ends of the mute, deliberately. Stopping capture is what saves the bandwidth, but on
@@ -665,6 +695,7 @@ internal class RustMatrixRtcMediaSession(
 
         if (enabled) {
             // A no-op when the lobby left it running: the device opens once from the lobby into the call (R49).
+            recoveryFailure.value = false
             camera.start().getOrThrow()
             val prepared = checkNotNull(camera.prepared) { "the camera stopped as it was published" }
             val track = cameraTrack ?: withContext(ffiDispatcher) {
@@ -864,23 +895,34 @@ internal fun playbackCandidates(order: List<MatrixRtcTileRef>, localMemberId: St
 
 /** Owned by the existing one-second stats loop. Ignore repeated RTCP reports and short DTX gaps. */
 internal class ReceiveProgress {
-    private class Counter(var value: Long, var repeats: Int = 0)
+    private class Counter(var value: Long, var lost: Long, var repeats: Int = 0, var loss: Double? = null)
     private val counters = mutableMapOf<MatrixRtcStreamRef, Counter>()
 
-    fun update(samples: Map<MatrixRtcStreamRef, MatrixRtcReceiveStats>): Map<MatrixRtcStreamRef, MatrixRtcReceiveStats> {
-        counters.keys.retainAll(samples.keys)
+    fun update(
+        samples: Map<MatrixRtcStreamRef, MatrixRtcReceiveStats>,
+        requested: Set<MatrixRtcStreamRef> = samples.keys,
+    ): Map<MatrixRtcStreamRef, MatrixRtcReceiveStats> {
+        counters.keys.retainAll(requested)
         return samples.mapValues { (stream, sample) ->
             val value = when (stream.kind) {
                 MatrixRtcStreamKind.CAMERA, MatrixRtcStreamKind.SCREEN_SHARE -> sample.framesDecoded
                 else -> sample.packetsReceived
             }
             val counter = counters[stream]
-            if (counter == null || counter.value != value) {
-                counters[stream] = Counter(value)
+            if (counter == null) {
+                counters[stream] = Counter(value, sample.packetsLost)
                 sample
+            } else if (counter.value != value) {
+                val received = value - counter.value
+                val lost = (sample.packetsLost - counter.lost).coerceAtLeast(0)
+                counter.loss = if (stream.kind == MatrixRtcStreamKind.MICROPHONE && received > 0) 100.0 * lost / (received + lost) else null
+                counter.lost = sample.packetsLost
+                counter.value = value
+                counter.repeats = 0
+                if (counter.loss == null) sample else sample.copy(intervalLossPercent = counter.loss)
             } else {
                 counter.repeats = (counter.repeats + 1).coerceAtMost(4)
-                if (counter.repeats == 4 && value > 0) sample.copy(isStalled = true) else sample
+                sample.copy(isStalled = counter.repeats == 4 && value > 0, intervalLossPercent = counter.loss)
             }
         }
     }

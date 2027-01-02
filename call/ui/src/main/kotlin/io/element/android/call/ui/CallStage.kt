@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -657,6 +658,7 @@ internal fun CallStage(
                         }
                         CameraTileButton(
                             icon = ElementCallTheme.icons.switchCamera,
+                            busy = state.isSwitchingCamera,
                             description = stringResource(R.string.element_call_a11y_switch_camera),
                             onClick = { state.eventSink(ElementCallScreenEvent.SwitchCamera) },
                             modifier = Modifier.align(Alignment.BottomEnd).padding(
@@ -938,20 +940,30 @@ internal fun Float.quantisedToPowerOfTwo(): Int = when {
  * any smaller size, so the visible circle is the design's and the target is still the accessible one.
  */
 @Composable
-private fun CameraTileButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun CameraTileButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier, busy: Boolean = false) {
     IconButton(
         onClick = onClick,
+        enabled = !busy,
         modifier = modifier,
         colors = IconButtonDefaults.iconButtonColors(
             containerColor = ElementCallTheme.colors.overlayScrim,
             contentColor = ElementCallTheme.colors.onOverlay,
         ),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = description,
-            modifier = Modifier.size(20.dp),
-        )
+        if (busy && !rememberReduceMotion()) {
+            val label = stringResource(R.string.element_call_switching_android)
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp).clearAndSetSemantics { contentDescription = label },
+                strokeWidth = 2.dp,
+                color = ElementCallTheme.colors.onOverlay,
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = if (busy) stringResource(R.string.element_call_switching_android) else description,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 

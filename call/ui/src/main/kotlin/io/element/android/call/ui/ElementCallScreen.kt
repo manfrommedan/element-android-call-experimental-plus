@@ -198,8 +198,7 @@ fun ElementCallScreen(
             } else {
                 VideoDockLayout.Compact
             }
-            val showLocalAudio = nativeDock && state.isDm && state.memberCount <= 2 && state.connection == ElementCallConnection.Connected &&
-                (!state.isCameraEnabled || state.isMicrophoneMuted)
+            val showLocalAudio = nativeDock && state.isDm && state.memberCount <= 2 && state.connection == ElementCallConnection.Connected
             val compactAudio = maxHeight < 360.dp || LocalDensity.current.fontScale > 1.5f || availableWidth < 280.dp
             // The lobby's Join line sits under the bar, and the preview's frame stays clear of both (045 R9).
             val controlsClearance = when {
@@ -324,7 +323,7 @@ fun ElementCallScreen(
                 right = if (isLobbySplit) 0.dp else systemBars.calculateRightPadding(LayoutDirection.Ltr),
                 bottom = when {
                     state.isStageChromeVisible -> controlsClearance
-                    keepMuteVisible -> bottomInset + LOCAL_AUDIO_HEIGHT
+                    showLocalAudio -> bottomInset + LOCAL_AUDIO_HEIGHT
                     else -> bottomInset
                 },
             )
@@ -810,6 +809,7 @@ private fun CallDurationLabel(state: ElementCallScreenState, modifier: Modifier 
 private fun ReceptionDialog(state: ElementCallScreenState, onDismiss: () -> Unit) {
     val peer = state.tiles.firstOrNull { !it.isLocal && !it.isScreenShare && it.hasDetail && it.ring == null }
     val audio = peer?.let { state.receiveStats[MatrixRtcStreamRef(it.memberId, MatrixRtcStreamKind.MICROPHONE)] }
+    val loss = audio?.intervalLossPercent
     val video = peer?.let { state.receiveStats[MatrixRtcStreamRef(it.memberId, MatrixRtcStreamKind.CAMERA)] }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -821,7 +821,9 @@ private fun ReceptionDialog(state: ElementCallScreenState, onDismiss: () -> Unit
                         peer?.isMuted == true -> stringResource(R.string.element_call_peer_mic_off_android)
                         peer?.isMediaInterrupted == true || audio == null || audio.isStalled || audio.packetsReceived == 0L ->
                             stringResource(R.string.element_call_no_audio_android)
-                        else -> stringResource(R.string.element_call_received_audio_android, audio.packetsReceived, audio.packetsLost.coerceAtLeast(0))
+                        loss != null && audio.jitter.isFinite() && audio.jitter >= 0 ->
+                            stringResource(R.string.element_call_audio_quality_android, audio.jitter * 1000, loss)
+                        else -> stringResource(R.string.element_call_received_audio_android)
                     }
                 )
                 Text(
@@ -829,7 +831,7 @@ private fun ReceptionDialog(state: ElementCallScreenState, onDismiss: () -> Unit
                         peer?.hasVideo == false -> stringResource(R.string.element_call_a11y_camera_off)
                         peer?.isMediaInterrupted == true || video == null || video.isStalled || video.framesDecoded == 0L ->
                             stringResource(R.string.element_call_no_video_android)
-                        else -> stringResource(R.string.element_call_received_video_android, video.framesDecoded)
+                        else -> stringResource(R.string.element_call_received_video_android)
                     }
                 )
             }
@@ -851,6 +853,10 @@ private fun DurationAndOutput(state: ElementCallScreenState, compact: Boolean, m
             text = stringResource(
                 when (incoming) {
                     IncomingMedia.Interrupted -> R.string.element_call_a11y_media_reconnecting
+                    IncomingMedia.AudioStalled -> R.string.element_call_no_audio_android
+                    IncomingMedia.VideoStalled -> R.string.element_call_no_video_android
+                    IncomingMedia.WaitingAudio -> R.string.element_call_waiting_audio_android
+                    IncomingMedia.WaitingVideo -> R.string.element_call_waiting_video_android
                     IncomingMedia.BothOff -> R.string.element_call_peer_muted_android
                     else -> R.string.element_call_waiting_media_android
                 }
@@ -1050,9 +1056,10 @@ private val LOCAL_AUDIO_HEIGHT = 32.dp
 private fun LocalAudioStatus(state: ElementCallScreenState, compact: Boolean) {
     val own = state.tiles.firstOrNull { it.isLocal && !it.isScreenShare }
     val sample = own?.let { state.audioLevels[it.memberId] }
-    val muted = state.isMicrophoneMuted
+    val muted = state.isMicrophoneMuted || state.microphoneCaptureFailed
     val label = stringResource(
         when {
+            state.microphoneCaptureFailed -> R.string.element_call_mic_failed_android
             muted -> R.string.element_call_a11y_microphone_muted
             sample == null || sample.frameCount == 0L -> R.string.element_call_mic_pending_android
             else -> R.string.element_call_mic_active_android
@@ -1168,7 +1175,7 @@ private fun CallControlsBar(
             // Refused in the lobby, there is no microphone to mute (045 R27).
             val isMicrophoneRefused = (state.lobby as? ElementCallLobbyState.Ready)?.joinUnavailableReason == ElementCallLobbyJoinBlock.MICROPHONE_REFUSED
             RoundCallButton(
-                enabled = !isLoading,
+                enabled = !isLoading && !state.microphoneCaptureFailed,
                 looksDisabled = isMicrophoneRefused,
                 onClick = {
                     if (state.isNativePlusEnabled) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)

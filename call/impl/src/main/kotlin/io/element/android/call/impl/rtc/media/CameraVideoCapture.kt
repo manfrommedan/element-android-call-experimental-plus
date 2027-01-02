@@ -124,6 +124,8 @@ internal class CameraVideoCapture(
     var capturedFrames = 0L
         private set
 
+    val submittedFrames: Long get() = publisher.submittedFrames
+
     /** Open [camera] for the self view; nothing is published until [attach]. @return whether it opened. */
     fun start(camera: PreparedCamera): Boolean {
         if (capturer != null) return true

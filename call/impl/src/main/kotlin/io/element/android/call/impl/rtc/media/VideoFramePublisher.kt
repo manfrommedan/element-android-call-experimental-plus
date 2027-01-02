@@ -38,6 +38,12 @@ internal class VideoFramePublisher(
     private val onFrame: ((MatrixRtcVideoFrame) -> Unit)? = null,
 ) {
     private var frameCount = 0L
+
+    // Monotonic across camera reopens. A self-view frame is not a successful RTC submission.
+    @Volatile
+    var submittedFrames = 0L
+        private set
+
     private var hasWarnedAboutConversion = false
     private var hasWarnedAboutPublishing = false
 
@@ -117,6 +123,8 @@ internal class VideoFramePublisher(
                     Timber.w(it, "MatrixRTC: cannot publish a captured $label frame, no video will reach the call")
                 }
             }.isSuccess
+
+        if (submitted) submittedFrames++
 
         // After publishing, and outside the failure branch above: a preview that keeps working while
         // nothing reaches the call is what separates "the capture is broken" from "the transport is".

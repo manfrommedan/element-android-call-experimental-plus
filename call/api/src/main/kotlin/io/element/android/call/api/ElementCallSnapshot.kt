@@ -186,6 +186,10 @@ data class ElementCallSnapshot(
     /** Local UI choice, independent of the intent used to ring the peer. */
     val prefersVoiceLayout: Boolean = false,
     val screenShareStartFailed: Boolean = false,
+    val microphoneCaptureFailed: Boolean = false,
+    val isSwitchingCamera: Boolean = false,
+    val cameraSwitchFailed: Boolean = false,
+    val cameraRecoveryFailed: Boolean = false,
 ) {
     /**
      * Whether anybody in the call is sending a picture - a camera or a screen, ours or theirs.

@@ -78,50 +78,52 @@ internal class RustMatrixRtcLocalCamera(
     private val switching = Mutex()
 
     override suspend fun switchCamera(): Result<Unit> = withContext(dispatchers.io) {
-        if (!switching.tryLock()) return@withContext Result.success(Unit)
-        try {
+        // The controller coalesces taps. Queue behind a projection recovery rather than
+        // reporting a successful switch without ever asking Camera2 to change lenses.
+        switching.withLock {
             runCatchingExceptions {
                 val result = CompletableDeferred<Long?>()
-                val (initial, target) = synchronized(lock) {
+                val (initial, target, progress) = synchronized(lock) {
                     val previous = checkNotNull(capture.camera)
+                    // A lobby has only a preview. In a call, conversion and the RTC hand-off must work too.
+                    val count = if (attachedTrack == null) capture::capturedFrames else capture::submittedFrames
                     val next = capture.switchCamera(onFailure = { result.complete(null) }) { isFrontFacing ->
                         _isFrontFacing.value = isFrontFacing
-                        result.complete(capture.capturedFrames)
+                        result.complete(count())
                     }
-                    previous to next
+                    Triple(previous, next, count)
                 }
                 // Never stop a Camera2 capturer on its own callback thread. Reopen once on an
                 // error or lost callback, and only while this publication still owns the camera.
                 if (!enableEffects) return@runCatchingExceptions
                 val baseline = withTimeoutOrNull(5_000) { result.await() }
-                if (baseline != null && awaitCameraFrame(baseline) { capture.capturedFrames }) return@runCatchingExceptions
+                if (baseline != null && awaitCameraFrame(baseline, progress)) return@runCatchingExceptions
                 val reopenedAt = synchronized(lock) {
-                    val track = attachedTrack ?: return@runCatchingExceptions
+                    val track = attachedTrack ?: error("No active camera publication")
                     if (capture.camera !== initial && capture.camera !== target) return@runCatchingExceptions
-                    if (baseline != null && capture.capturedFrames != baseline) return@runCatchingExceptions
+                    if (baseline != null && progress() != baseline) return@runCatchingExceptions
                     runCatchingExceptions { reopen(target, track) }.onFailure { stop() }.getOrThrow()
-                    capture.capturedFrames
                 }
-                if (!awaitCameraFrame(reopenedAt) { capture.capturedFrames }) {
+                if (!awaitCameraFrame(reopenedAt) { capture.submittedFrames }) {
                     synchronized(lock) {
-                        if (capture.camera === target && capture.capturedFrames == reopenedAt) {
+                        if (attachedTrack != null && capture.camera === target && capture.submittedFrames == reopenedAt) {
                             stop()
                             error("Camera did not deliver a frame")
                         }
                     }
                 }
             }.onFailure { Timber.w(it, "MatrixRTC: failed to switch camera") }
-        } finally {
-            switching.unlock()
         }
     }
 
-    private fun reopen(target: PreparedCamera, track: FfiLocalTrack) {
+    private fun reopen(target: PreparedCamera, track: FfiLocalTrack): Long {
         capture.stop()
         check(context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
         check(capture.start(target))
+        val baseline = capture.submittedFrames
         capture.attach(track)
         _isFrontFacing.value = capture.isFrontFacing
+        return baseline
     }
 
     /** Publish the running capture to [track]: nothing reopens (R49). */
@@ -136,22 +138,28 @@ internal class RustMatrixRtcLocalCamera(
     }
 
     /** A Camera2 capturer can stay allocated after losing its device during a projection change. */
-    suspend fun checkAfterProjectionChange(onFailure: () -> Unit) {
+    suspend fun checkAfterProjectionChange(onFailure: suspend () -> Unit) {
         val initial = switching.withLock { synchronized(lock) { capture.camera?.takeIf { attachedTrack != null } } } ?: return
         checkCameraProgress({ capture.capturedFrames }) { previous ->
-            switching.withLock {
-                synchronized(lock) {
-                    val track = attachedTrack ?: return@synchronized
-                    if (capture.camera !== initial || capture.capturedFrames != previous) return@synchronized
-                    runCatchingExceptions {
-                        reopen(initial, track)
-                    }.onFailure {
-                        Timber.w("MatrixRTC: camera recovery failed (%s)", it.javaClass.simpleName)
+            val failed = switching.withLock {
+                val (track, submitted) = synchronized(lock) {
+                    val active = attachedTrack ?: return@withLock false
+                    if (capture.camera !== initial || capture.capturedFrames != previous) return@withLock false
+                    val before = runCatchingExceptions { reopen(initial, active) }.getOrElse {
                         stop()
-                        onFailure()
+                        return@withLock true
                     }
+                    active to before
+                }
+                if (awaitCameraFrame(submitted) { capture.submittedFrames }) return@withLock false
+                synchronized(lock) {
+                    if (attachedTrack !== track || capture.camera !== initial || capture.submittedFrames != submitted) return@withLock false
+                    stop()
+                    true
                 }
             }
+            // Never call back into the session while holding either camera lock.
+            if (failed) onFailure()
         }
     }
 

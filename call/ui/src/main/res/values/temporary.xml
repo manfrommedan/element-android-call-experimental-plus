@@ -5,12 +5,19 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_camera_recovery_failed_android">Camera stopped after screen sharing changed. Turn it on again to retry.</string>
+    <string name="element_call_waiting_audio_android">Waiting for audio…</string>
+    <string name="element_call_waiting_video_android">Waiting for video…</string>
     <string name="element_call_reception_android">Incoming audio and video</string>
     <string name="element_call_peer_mic_off_android">Their microphone is off</string>
     <string name="element_call_no_audio_android">No incoming audio</string>
     <string name="element_call_no_video_android">No incoming video</string>
-    <string name="element_call_received_audio_android">Audio packets received: %1$d\nLost: %2$d</string>
-    <string name="element_call_received_video_android">Video frames decoded: %1$d</string>
+    <string name="element_call_received_audio_android">Receiving audio</string>
+    <string name="element_call_received_video_android">Receiving video</string>
+    <string name="element_call_audio_quality_android">Receiving audio\nJitter: %1$.0f ms · Packet loss: %2$.1f%%</string>
+    <string name="element_call_mic_failed_android">Microphone unavailable</string>
+    <string name="element_call_switch_failed_android">Could not switch cameras</string>
+    <string name="element_call_switching_android">Switching cameras…</string>
     <string name="element_call_mic_pending_android">Checking microphone…</string>
     <string name="element_call_mic_active_android">Microphone on</string>
     <string name="element_call_peer_muted_android">Their mic and camera are off</string>

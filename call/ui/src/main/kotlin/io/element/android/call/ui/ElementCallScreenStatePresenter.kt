@@ -508,6 +508,8 @@ private fun ElementCallSnapshot?.toState(
     isCameraEnabled = this?.isCameraEnabled == true,
     isFrontCamera = this?.isFrontCamera != false,
     isCameraSwitchAvailable = this?.isCameraSwitchAvailable != false,
+    isSwitchingCamera = this?.isSwitchingCamera == true,
+    microphoneCaptureFailed = this?.microphoneCaptureFailed == true,
     isCameraPermissionGranted = this?.isCameraPermissionGranted == true,
     isScreenShareAvailable = this?.isScreenShareAvailable == true,
     isScreenSharing = this?.isScreenSharing == true,

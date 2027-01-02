@@ -372,6 +372,7 @@ class FakeMatrixRtcMediaSession(
 
     private val _isMicrophoneMuted = MutableStateFlow(false)
     override val isMicrophoneMuted: StateFlow<Boolean> = _isMicrophoneMuted
+    override val microphoneCaptureFailed = MutableStateFlow(false)
 
     private val _isAudioTestToneEnabled = MutableStateFlow(false)
     override val isAudioTestToneEnabled: StateFlow<Boolean> = _isAudioTestToneEnabled
@@ -439,6 +440,7 @@ class FakeMatrixRtcMediaSession(
     val cameraEnabledCalls = mutableListOf<Boolean>()
     var switchCameraCount = 0
         private set
+    var switchCameraFailure: Throwable? = null
 
     /** What [publishMicrophone] answers; the mute is recorded either way. */
     var publishMicrophoneResult: () -> Result<Unit> = { Result.success(Unit) }
@@ -478,6 +480,7 @@ class FakeMatrixRtcMediaSession(
 
     override suspend fun switchCamera(): Result<Unit> {
         switchCameraCount++
+        switchCameraFailure?.let { return Result.failure(it) }
         camera?.switchCamera()
         _isFrontCamera.value = !_isFrontCamera.value
         return Result.success(Unit)

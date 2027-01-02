@@ -126,8 +126,12 @@ class DefaultElementCallControllerTest {
         val stalled = report(4)
         assertThat(stalled.getValue(mic).isStalled).isTrue()
         assertThat(stalled.getValue(camera).isStalled).isFalse()
+        progress.update(emptyMap(), setOf(mic))
+        assertThat(report(5).getValue(mic).isStalled).isTrue()
         val resumed = progress.update(mapOf(mic to A_RECEIVE_STATS.copy(packetsReceived = 1_201)))
         assertThat(resumed.getValue(mic).isStalled).isFalse()
+        val loss = progress.update(mapOf(mic to A_RECEIVE_STATS.copy(packetsReceived = 1_299, packetsLost = 2)))
+        assertThat(loss.getValue(mic).intervalLossPercent).isEqualTo(2.0)
         progress.update(emptyMap())
         assertThat(report(1).getValue(mic).isStalled).isFalse()
     }
@@ -1621,6 +1625,30 @@ class DefaultElementCallControllerTest {
     }
 
     @Test
+    fun `failed input stays muted and is not inherited by a new call`() = runTest {
+        val rtc = FakeMatrixRtcClient()
+        val controller = createController(rtcClient = rtc, isAudioCall = true, roomIsDm = true, nativePlus = true)
+        controller.setMicrophonePermissionGranted(true)
+        runCurrent()
+        val media = requireNotNull(rtc.lastCall?.lastMediaSession)
+        media.setMicrophoneMuted(true)
+        media.microphoneCaptureFailed.value = true
+        runCurrent()
+        controller.setMicrophoneMuted(false)
+        runCurrent()
+        assertThat(controller.state.value?.microphoneCaptureFailed).isTrue()
+        assertThat(media.isMicrophoneMuted.value).isTrue()
+        val request = requireNotNull(controller.state.value).callData
+        controller.hangUp()
+        runCurrent()
+        controller.startCall(request)
+        runCurrent()
+        assertThat(controller.state.value?.microphoneCaptureFailed).isFalse()
+        controller.hangUp()
+        runCurrent()
+    }
+
+    @Test
     fun `Native Plus switches cameras before and after the system ends projection on the same publication`() = runTest {
         val rtc = FakeMatrixRtcClient()
         val controller = createController(
@@ -1646,6 +1674,14 @@ class DefaultElementCallControllerTest {
         runCurrent()
         assertThat(controller.state.value?.isFrontCamera).isTrue()
         assertThat(media.switchCameraCount).isEqualTo(2)
+        media.switchCameraFailure = IllegalStateException()
+        controller.switchCamera()
+        assertThat(controller.state.value?.isSwitchingCamera).isTrue()
+        controller.switchCamera()
+        runCurrent()
+        assertThat(media.switchCameraCount).isEqualTo(3)
+        assertThat(controller.state.value?.isSwitchingCamera).isFalse()
+        assertThat(controller.state.value?.cameraSwitchFailed).isTrue()
         assertThat(media.cameraEnabledCalls).containsExactly(true)
         controller.hangUp()
         runCurrent()
@@ -1708,6 +1744,15 @@ class DefaultElementCallControllerTest {
             controller.setCameraEnabled(true)
             runCurrent()
             assertThat(session.cameraEnabledCalls).doesNotContain(true)
+            controller.setMaximized(false)
+            controller.enableCameraWithPermission()
+            runCurrent()
+            controller.setMaximized(true)
+            controller.setInPictureInPicture(true)
+            controller.enableCameraWithPermission()
+            runCurrent()
+            assertThat(session.cameraEnabledCalls).doesNotContain(true)
+            controller.setInPictureInPicture(false)
             controller.enableCameraWithPermission()
             runCurrent()
             assertThat(session.cameraEnabledCalls).contains(true)

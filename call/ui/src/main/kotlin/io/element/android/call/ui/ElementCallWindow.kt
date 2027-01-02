@@ -344,14 +344,18 @@ internal fun rememberCallPermissions(controller: ElementCallController, current:
     val context = LocalContext.current
     val activity = LocalActivity.current
     val attemptId = current.attemptId
-    var failureShown by rememberSaveable(attemptId) { mutableStateOf(false) }
-    LaunchedEffect(current.screenShareStartFailed) {
-        if (current.screenShareStartFailed && !failureShown) {
-            Toast.makeText(context, R.string.element_call_screen_share_failed_android, Toast.LENGTH_LONG).show()
-        }
-        failureShown = current.screenShareStartFailed
-    }
+    CallFailureNotice(attemptId, current.isMaximized, current.screenShareStartFailed, R.string.element_call_screen_share_failed_android)
+    CallFailureNotice(attemptId, current.isMaximized, current.cameraSwitchFailed, R.string.element_call_switch_failed_android)
+    CallFailureNotice(attemptId, current.isMaximized, current.cameraRecoveryFailed, R.string.element_call_camera_recovery_failed_android)
+    CallFailureNotice(attemptId, current.isMaximized, current.microphoneCaptureFailed, R.string.element_call_mic_failed_android)
     fun stillCurrent() = controller.state.value?.let { it.attemptId == attemptId } == true
+    fun canEnableCamera(): Boolean {
+        val active = controller.state.value ?: return false
+        if (active.attemptId != attemptId) return false
+        if (!active.callData.isNativePlusEnabled) return true
+        return active.isMaximized && !active.isCameraEnabled && !controller.isInPictureInPicture.value &&
+            controller.pictureInPictureEntry.value == null && active.connection != ElementCallConnection.Ended
+    }
     // After a first refusal the system still asks; after a second, or "don't ask again", it answers alone (045 R27).
     val canRequestMicrophone = remember { mutableStateOf(false) }
     val microphoneLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -368,10 +372,13 @@ internal fun rememberCallPermissions(controller: ElementCallController, current:
     val isCameraRefusedDialogVisible = rememberSaveable { mutableStateOf(false) }
     var cameraRationaleBefore by remember { mutableStateOf(false) }
     var cameraRequestedFor by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(current.isMaximized) {
+        if (current.callData.isNativePlusEnabled && !current.isMaximized) cameraRequestedFor = null
+    }
     val cameraTapLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val requestedFor = cameraRequestedFor
         cameraRequestedFor = null
-        if (requestedFor != attemptId || !stillCurrent()) return@rememberLauncherForActivityResult
+        if (requestedFor == null || requestedFor != attemptId || !canEnableCamera()) return@rememberLauncherForActivityResult
         if (granted) {
             controller.enableCameraWithPermission()
         } else {
@@ -464,7 +471,7 @@ internal fun rememberCallPermissions(controller: ElementCallController, current:
     return remember(controller) {
         CallPermissions(
             requestCamera = request@{
-                if (!stillCurrent() || cameraRequestedFor != null) return@request
+                if (!canEnableCamera() || cameraRequestedFor != null) return@request
                 if (context.isGranted(Manifest.permission.CAMERA)) {
                     controller.enableCameraWithPermission()
                 } else {
@@ -490,6 +497,20 @@ internal fun rememberCallPermissions(controller: ElementCallController, current:
             requestMicrophone = { microphoneLauncher.launch(Manifest.permission.RECORD_AUDIO) },
             canRequestMicrophone = canRequestMicrophone,
         )
+    }
+}
+
+@Composable
+private fun CallFailureNotice(attemptId: String?, visible: Boolean, failed: Boolean, message: Int) {
+    val context = LocalContext.current
+    var shown by rememberSaveable(attemptId) { mutableStateOf(false) }
+    LaunchedEffect(attemptId, visible, failed) {
+        if (!failed) {
+            shown = false
+        } else if (visible && !shown) {
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            shown = true
+        }
     }
 }
 
