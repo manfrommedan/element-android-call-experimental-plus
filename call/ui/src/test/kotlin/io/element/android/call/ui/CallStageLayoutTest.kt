@@ -30,6 +30,20 @@ class CallStageLayoutTest {
         assertThat(dock(304)).isEqualTo(VideoDockLayout.Compact)
         assertThat(dock(303)).isEqualTo(VideoDockLayout.Narrow)
         assertThat(dock(240)).isEqualTo(VideoDockLayout.Narrow)
+        assertThat(dock(1024, 720)).isEqualTo(VideoDockLayout.Wide)
+        assertThat(dock(1024, 720, fontScale = 1.5f)).isEqualTo(VideoDockLayout.Compact)
+        assertThat(dock(600, 499)).isEqualTo(VideoDockLayout.Compact)
+    }
+
+    @Test
+    fun `audio reception bars never imply good quality before an interval has been measured`() {
+        for (invalid in listOf(null, Double.NaN, Double.POSITIVE_INFINITY, -1.0, 101.0)) {
+            assertThat(receptionBars(invalid)).isNull()
+        }
+        assertThat(receptionBars(0.0)).isEqualTo(4)
+        assertThat(receptionBars(2.0)).isEqualTo(3)
+        assertThat(receptionBars(5.0)).isEqualTo(2)
+        assertThat(receptionBars(10.0)).isEqualTo(1)
     }
 
     @Test

@@ -5,6 +5,7 @@
   ~ Please see LICENSE files in the repository root for full details.
   -->
 <resources>
+    <string name="element_call_audio_loss_android">Audio packet loss: %1$.1f%%</string>
     <string name="element_call_camera_recovery_failed_android">Camera stopped after screen sharing changed. Turn it on again to retry.</string>
     <string name="element_call_waiting_audio_android">Waiting for audio…</string>
     <string name="element_call_waiting_video_android">Waiting for video…</string>

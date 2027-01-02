@@ -106,14 +106,26 @@ internal fun VoiceMeter(level: Float, modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun TileVoiceHalo(avatarSize: Dp, level: Float) {
+internal fun TileVoiceHalo(avatarSize: Dp, level: Float, expanded: Boolean = false) {
     val envelope = animateFloatAsState(level, tween(180), label = "Avatar voice")
     val brush = ElementCallTheme.colors.borderActiveSpeaker
+    val accent = ElementCallTheme.colors.sharingAccent
     Spacer(
-        Modifier.size(avatarSize * 1.4f).drawWithCache {
+        Modifier.size(avatarSize * if (expanded) 2.2f else 1.4f).drawWithCache {
             val radius = avatarSize.toPx() / 2f
+            val aura = if (expanded) {
+                Brush.radialGradient(
+                    0.4f to accent,
+                    0.68f to accent.copy(alpha = 0.42f),
+                    1f to accent.copy(alpha = 0f),
+                    radius = radius * 2.2f,
+                )
+            } else {
+                null
+            }
             onDrawBehind {
                 val energy = envelope.value
+                if (aura != null) drawRect(aura, alpha = 0.22f + energy * 0.52f)
                 if (energy > 0f) {
                     scale(1f + 0.08f * energy, 1f) {
                         drawCircle(brush, radius * (1.05f + 0.2f * energy), alpha = 0.3f * energy)

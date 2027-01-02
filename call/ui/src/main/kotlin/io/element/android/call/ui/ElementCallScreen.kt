@@ -75,6 +75,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,9 +83,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -97,6 +100,7 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -120,6 +124,7 @@ import io.element.android.call.api.rtc.MatrixRtcStreamKind
 import io.element.android.call.api.rtc.MatrixRtcStreamRef
 import io.element.android.call.ui.preview.ElementCallPreview
 import io.element.android.call.ui.preview.PreviewsDayNight
+import io.element.android.call.ui.theme.ElementCallAvatar
 import io.element.android.call.ui.theme.ElementCallTheme
 
 /**
@@ -204,7 +209,7 @@ fun ElementCallScreen(
             val controlsClearance = when {
                 isLobbySplit -> bottomInset
                 state.lobby != null -> CONTROLS_HEIGHT + bottomInset + JOIN_SECTION_HEIGHT
-                dock == VideoDockLayout.Labelled -> CONTROLS_HEIGHT + bottomInset + CAPTION_HEIGHT
+                dock.labelled -> CONTROLS_HEIGHT + bottomInset + CAPTION_HEIGHT
                 else -> CONTROLS_HEIGHT + bottomInset
             } + if (showLocalAudio) LOCAL_AUDIO_HEIGHT else 0.dp
             // The stage has the same bounds in every arrangement, fullscreen included, and the chrome
@@ -257,7 +262,9 @@ fun ElementCallScreen(
                                 onLower = { state.eventSink(ElementCallScreenEvent.ToggleRaisedHand) },
                             )
                         }
-                        if (showLocalAudio) LocalAudioStatus(state, compact = compactAudio)
+                        if (showLocalAudio && (!state.isCameraEnabled || state.isMicrophoneMuted || state.microphoneCaptureFailed)) {
+                            LocalAudioStatus(state, compact = compactAudio)
+                        }
                         CallControlsBar(
                             state = state,
                             onExplainMicrophone = { isMicrophoneDialogShown = true },
@@ -311,7 +318,8 @@ fun ElementCallScreen(
             // background of its own, and it tells nothing worth the strip it takes (014 R8, as proposed).
             // One to one upright, it leaves with the top bar.
             CallSystemBars(isStatusBarHidden = isLandscape || isFullBleed && !state.isStageChromeVisible)
-            val keepMuteVisible = showLocalAudio && state.isMicrophoneMuted && !state.isStageChromeVisible && fullscreen == null
+            val keepMuteVisible = showLocalAudio && (state.isMicrophoneMuted || state.microphoneCaptureFailed) &&
+                !state.isStageChromeVisible && fullscreen == null
             val floatingInsets = FloatingInsets(
                 left = systemBars.calculateLeftPadding(LayoutDirection.Ltr),
                 top = when {
@@ -646,7 +654,11 @@ private fun CallTopBar(state: ElementCallScreenState, inspect: Modifier, modifie
             .fillMaxWidth()
             .padding(horizontal = 4.dp, vertical = 4.dp),
     ) {
-        val buttonBackground = if (state.isNativePlusEnabled) Modifier.background(Color.Black.copy(alpha = 0.48f), CircleShape) else Modifier
+        val buttonBackground = when {
+            state.isNativePlusEnabled && state.lobby == null -> Modifier.callSurface(CircleShape)
+            state.isNativePlusEnabled -> Modifier.background(Color.Black.copy(alpha = 0.48f), CircleShape)
+            else -> Modifier
+        }
         if (state.lobby != null && state.isNativePlusEnabled) {
             IconButton(
                 onClick = { state.eventSink(ElementCallScreenEvent.HangUp) },
@@ -689,8 +701,15 @@ private fun CallTopBar(state: ElementCallScreenState, inspect: Modifier, modifie
             modifier = Modifier.align(Alignment.CenterEnd).then(buttonBackground),
         )
         val videoTitle = state.hasVideoTitle
+        if (videoTitle) {
+            VideoIdentity(
+                state = state,
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = TOP_BAR_BUTTON_ROOM).then(inspect),
+            )
+            return@Box
+        }
         val calling = state.connection as? ElementCallConnection.Calling
-        val directHeader = videoTitle || (state.isNativePlusEnabled && calling != null && !state.isLeavingForPictureInPicture)
+        val directHeader = state.isNativePlusEnabled && calling != null && !state.isLeavingForPictureInPicture
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
@@ -708,22 +727,11 @@ private fun CallTopBar(state: ElementCallScreenState, inspect: Modifier, modifie
                     }
                 ),
         ) {
-            val peer = if (videoTitle) state.tiles.firstOrNull { !it.isLocal && !it.isScreenShare && it.ring == null } else null
             val showCount = state.showsGroupCountInTitle
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                if (peer != null && peer.hasDetail && peer.isMuted) {
-                    Icon(
-                        imageVector = ElementCallTheme.icons.microphoneOff,
-                        contentDescription = stringResource(R.string.element_call_peer_mic_off_android),
-                        tint = ElementCallTheme.colors.onOverlay,
-                        modifier = Modifier.size(16.dp),
-                    )
-                } else if (peer != null && peer.hasVideo && peer.hasDetail && !peer.isMediaInterrupted && !rememberReduceMotion()) {
-                    VoiceMeter(peer.backdropLevel(true, state.audioLevels[peer.memberId]?.level)?.voiceIntensity() ?: 0f)
-                }
                 Text(
                     text = state.headerTitle(),
                     modifier = if (showCount) Modifier.weight(1f, fill = false) else Modifier,
@@ -735,7 +743,6 @@ private fun CallTopBar(state: ElementCallScreenState, inspect: Modifier, modifie
                 )
                 if (showCount) MemberCountPill(state.memberCount)
             }
-            if (videoTitle) DurationAndOutput(state, compact = true)
             if (calling != null) {
                 CallingLabel(isAudioCall = state.isAudioCall, waitingForAnswer = state.isNativePlusEnabled && calling.isRinging)
             }
@@ -747,6 +754,49 @@ private fun CallTopBar(state: ElementCallScreenState, inspect: Modifier, modifie
                     color = ElementCallTheme.colors.textSecondary,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun VideoIdentity(state: ElementCallScreenState, modifier: Modifier) {
+    val peer = state.tiles.firstOrNull { !it.isLocal && !it.isScreenShare && it.ring == null }
+    val colors = ElementCallTheme.colors
+    Row(
+        modifier = modifier.width(288.dp).height(48.dp).callSurface(CircleShape).padding(start = 6.dp, end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (peer != null && LocalConfiguration.current.screenWidthDp >= 320) {
+            Box(
+                modifier = Modifier.size(36.dp).border(1.5.dp, colors.borderSpeakingAvatar, CircleShape).clearAndSetSemantics {},
+                contentAlignment = Alignment.Center,
+            ) {
+                ElementCallAvatar(peer.userId, peer.roomMember, 30.dp)
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    state.headerTitle(),
+                    modifier = Modifier.weight(1f, fill = false),
+                    color = colors.onOverlay,
+                    style = ElementCallTheme.typography.bodyMdMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (peer != null && peer.hasDetail && peer.isMuted) {
+                    Icon(
+                        imageVector = ElementCallTheme.icons.microphoneOff,
+                        contentDescription = stringResource(R.string.element_call_peer_mic_off_android),
+                        tint = colors.onOverlay,
+                        modifier = Modifier.size(14.dp),
+                    )
+                } else if (peer != null && !peer.isMediaInterrupted && !rememberReduceMotion()) {
+                    VoiceMeter(peer.backdropLevel(true, state.audioLevels[peer.memberId]?.level)?.voiceIntensity() ?: 0f)
+                }
+            }
+            DurationAndOutput(state, compact = true)
         }
     }
 }
@@ -845,6 +895,43 @@ private fun ReceptionDialog(state: ElementCallScreenState, onDismiss: () -> Unit
     )
 }
 
+/** A visual summary of the last measured audio interval, not a radio signal or a latency estimate. */
+internal fun receptionBars(lossPercent: Double?): Int? = when {
+    lossPercent == null || !lossPercent.isFinite() || lossPercent !in 0.0..100.0 -> null
+    lossPercent >= 10 -> 1
+    lossPercent >= 5 -> 2
+    lossPercent >= 2 -> 3
+    else -> 4
+}
+
+@Composable
+private fun ReceptionBars(state: ElementCallScreenState) {
+    val peer = state.tiles.firstOrNull { !it.isLocal && !it.isScreenShare && it.hasDetail && !it.isMuted }
+    val audio = peer?.let { state.receiveStats[MatrixRtcStreamRef(it.memberId, MatrixRtcStreamKind.MICROPHONE)] }
+    val loss = audio?.intervalLossPercent
+    val bars = receptionBars(loss)
+    val colors = ElementCallTheme.colors
+    if (bars == null || loss == null) {
+        Spacer(Modifier.size(6.dp).background(colors.sharingAccent, CircleShape))
+        return
+    }
+    val description = stringResource(R.string.element_call_audio_loss_android, loss)
+    Row(
+        modifier = Modifier.clearAndSetSemantics { contentDescription = description },
+        horizontalArrangement = Arrangement.spacedBy(1.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        repeat(4) { index ->
+            val color = when {
+                index >= bars -> colors.onOverlay.copy(alpha = 0.26f)
+                bars <= 2 -> colors.iconCritical
+                else -> colors.sharingAccent
+            }
+            Spacer(Modifier.size(width = 3.dp, height = (4 + index * 3).dp).background(color, CircleShape))
+        }
+    }
+}
+
 @Composable
 private fun DurationAndOutput(state: ElementCallScreenState, compact: Boolean, modifier: Modifier = Modifier) {
     val incoming = if (state.isNativePlusEnabled && state.isDm && state.memberCount <= 2) state.incomingMedia() else null
@@ -878,7 +965,7 @@ private fun DurationAndOutput(state: ElementCallScreenState, compact: Boolean, m
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (state.connectedAtElapsedMs != null) {
-            if (compact) Spacer(Modifier.size(6.dp).background(ElementCallTheme.colors.iconAccent, CircleShape))
+            if (compact) ReceptionBars(state)
             Text(
                 text = rememberCallDuration(state.connectedAtElapsedMs),
                 style = if (compact) ElementCallTheme.typography.bodySmMedium else ElementCallTheme.typography.bodyMdMedium,
@@ -887,7 +974,7 @@ private fun DurationAndOutput(state: ElementCallScreenState, compact: Boolean, m
             )
         }
         if (route != null) {
-            Icon(route.type.icon(nativePlus = true), contentDescription = null, tint = ElementCallTheme.colors.onOverlay, modifier = Modifier.size(16.dp))
+            Icon(route.type.icon(nativePlus = true), contentDescription = null, tint = ElementCallTheme.colors.onOverlay, modifier = Modifier.size(14.dp))
             Text(
                 text = route.label(nativePlus = true),
                 style = ElementCallTheme.typography.bodySmMedium,
@@ -1045,9 +1132,14 @@ private fun CallLobbyPanel(state: ElementCallScreenState, onExplainMicrophone: (
 private fun Modifier.callSurface(shape: RoundedCornerShape): Modifier {
     val base = ElementCallTheme.colors.barBackground
     val edge = ElementCallTheme.colors.onOverlay
-    val fill = remember(base) { Brush.verticalGradient(listOf(base.copy(alpha = 0.84f), base.copy(alpha = 0.96f))) }
-    val rim = remember(edge) { Brush.verticalGradient(listOf(edge.copy(alpha = 0.24f), edge.copy(alpha = 0.08f))) }
-    return background(fill, shape).border(1.dp, rim, shape)
+    val accent = ElementCallTheme.colors.sharingAccent
+    val fill = remember(base) {
+        Brush.verticalGradient(listOf(base.copy(alpha = 0.78f), base.copy(alpha = 0.94f)))
+    }
+    val rim = remember(edge, accent) {
+        Brush.linearGradient(listOf(edge.copy(alpha = 0.44f), edge.copy(alpha = 0.1f), accent.copy(alpha = 0.48f)))
+    }
+    return shadow(6.dp, shape, clip = false).background(fill, shape).border(1.dp, rim, shape)
 }
 
 private val LOCAL_AUDIO_HEIGHT = 32.dp
@@ -1107,23 +1199,36 @@ private fun DockControl(showCaption: Boolean, label: Int, content: @Composable (
     }
     Column(modifier = Modifier.width(DOCK_CELL), horizontalAlignment = Alignment.CenterHorizontally) {
         content()
-        Box(modifier = Modifier.height(CAPTION_HEIGHT), contentAlignment = Alignment.BottomCenter) {
-            Text(
-                text = stringResource(label),
-                modifier = Modifier.clearAndSetSemantics {},
-                style = ElementCallTheme.typography.bodyXsMedium,
-                color = ElementCallTheme.colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        DockCaption(label)
     }
 }
 
-internal enum class VideoDockLayout { Labelled, Compact, Narrow }
+@Composable
+private fun DockCaption(label: Int) {
+    Box(modifier = Modifier.height(CAPTION_HEIGHT), contentAlignment = Alignment.Center) {
+        Text(
+            text = stringResource(label),
+            modifier = Modifier.clearAndSetSemantics {},
+            style = ElementCallTheme.typography.bodyXsMedium,
+            color = ElementCallTheme.colors.onOverlay,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+internal enum class VideoDockLayout(val labelled: Boolean) {
+    Wide(true),
+    Labelled(true),
+    Compact(false),
+    Narrow(false),
+}
+
+private val LocalVideoDock = staticCompositionLocalOf { false }
 
 internal fun videoDockLayout(width: Dp, height: Dp, landscape: Boolean, fontScale: Float): VideoDockLayout = when {
-    width < BUTTON_SIZE * 5 + BUTTON_GAP * 4 + PILL_PADDING * 4 -> VideoDockLayout.Narrow
+    width < 304.dp -> VideoDockLayout.Narrow
+    width >= 600.dp && height >= 500.dp && fontScale <= 1.05f -> VideoDockLayout.Wide
     !landscape && width >= 360.dp && height >= 500.dp && fontScale <= 1.05f -> VideoDockLayout.Labelled
     else -> VideoDockLayout.Compact
 }
@@ -1136,72 +1241,146 @@ private fun CallControlsBar(
     dock: VideoDockLayout = VideoDockLayout.Compact,
     onPickAudio: () -> Unit = {},
 ) {
-    val showCaptions = dock == VideoDockLayout.Labelled
-    val narrow = dock == VideoDockLayout.Narrow
-    val shape = if (showCaptions) RoundedCornerShape(28.dp) else CircleShape
+    if (state.isNativePlusEnabled && state.lobby == null) {
+        VideoDock(state, dock, onPickAudio, onExplainMicrophone, modifier)
+        return
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = if (narrow) 0.dp else PILL_PADDING, vertical = BAR_VERTICAL_PADDING)
+            .padding(horizontal = PILL_PADDING, vertical = BAR_VERTICAL_PADDING)
             // The bar is the pill alone, so a drag beside it reaches the stage under it.
             .wrapContentWidth(Alignment.CenterHorizontally)
             // A drag that starts on the bar does not scroll the grid it floats over (spec 003 R45):
             // a state that reports every delta consumed leaves nothing for the stage's scrollable.
             .scrollable(rememberScrollableState { it }, Orientation.Vertical)
-            .clip(shape)
+            .clip(CircleShape)
             .then(
-                if (state.isNativePlusEnabled && state.lobby == null) {
-                    Modifier.callSurface(shape)
-                } else if (state.isNativePlusEnabled) {
+                if (state.isNativePlusEnabled) {
                     Modifier.background(ElementCallTheme.colors.barBackground.copy(alpha = 0.94f))
-                        .border(1.dp, ElementCallTheme.colors.borderControl, shape)
+                        .border(1.dp, ElementCallTheme.colors.borderControl, CircleShape)
                 } else {
                     Modifier.background(ElementCallTheme.colors.bgSubtleSecondary)
                 }
             )
-            .then(if (narrow) Modifier.horizontalScroll(rememberScrollState(), reverseScrolling = true) else Modifier)
             .padding(PILL_PADDING),
-        horizontalArrangement = Arrangement.spacedBy(if (dock == VideoDockLayout.Compact) BUTTON_GAP else 0.dp),
+        horizontalArrangement = Arrangement.spacedBy(BUTTON_GAP),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // While the lobby loads nothing is known to show: settings and Close alone work (045 R59).
         val isLoading = state.lobby is ElementCallLobbyState.Loading
-        if (state.isNativePlusEnabled) {
-            if (state.lobby == null) DockControl(showCaptions, R.string.element_call_dock_audio_android) { AudioDeviceButton(state, onPickAudio) }
-            DockControl(showCaptions, R.string.element_call_dock_camera_android) { CameraButton(state, isLoading) }
-        }
-        DockControl(showCaptions, R.string.element_call_dock_mic_android) {
-            val view = LocalView.current
-            // Refused in the lobby, there is no microphone to mute (045 R27).
-            val isMicrophoneRefused = (state.lobby as? ElementCallLobbyState.Ready)?.joinUnavailableReason == ElementCallLobbyJoinBlock.MICROPHONE_REFUSED
-            RoundCallButton(
-                enabled = !isLoading && !state.microphoneCaptureFailed,
-                looksDisabled = isMicrophoneRefused,
-                onClick = {
-                    if (state.isNativePlusEnabled) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    if (isMicrophoneRefused) onExplainMicrophone() else state.eventSink(ElementCallScreenEvent.ToggleMicrophoneMuted)
-                },
-                icon = if (state.isMicrophoneMuted || isMicrophoneRefused) ElementCallTheme.icons.microphoneOff else ElementCallTheme.icons.microphoneOn,
-                contentDescription = stringResource(
-                    if (state.isMicrophoneMuted) R.string.element_call_a11y_unmute_microphone else R.string.element_call_a11y_mute_microphone
-                ),
-                isActive = state.isMicrophoneMuted,
-                stateDescription = if (isMicrophoneRefused) stringResource(R.string.element_call_permission_microphone_title) else null,
-            )
-        }
-        if (state.isNativePlusEnabled) {
-            if (state.lobby == null) CallBarSlotAndHangUp(state, leadingGap = false, showCaptions = showCaptions)
-            return@Row
-        }
+        if (state.isNativePlusEnabled) CameraButton(state, isLoading)
+        MicrophoneButton(state, isLoading, onExplainMicrophone)
+        if (state.isNativePlusEnabled) return@Row
         CameraButton(state, isLoading)
         // Absent in the lobby, the output included (design, 2026-11-25), grown in place at the tap (045 R24).
         AnimatedVisibility(visible = state.lobby == null, enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AudioDeviceButton(state, onPickAudio)
-                CallBarSlotAndHangUp(state)
+                OptionalCallSlot(state, leadingGap = true, showCaptions = false)
+                Spacer(Modifier.width(BUTTON_GAP))
+                RoundCallButton(
+                    onClick = { state.eventSink(ElementCallScreenEvent.HangUp) },
+                    icon = ElementCallTheme.icons.endCall,
+                    contentDescription = stringResource(R.string.element_call_a11y_hang_up),
+                    isActive = false,
+                    background = ElementCallTheme.colors.hangUp,
+                    tint = ElementCallTheme.colors.onOverlay,
+                )
             }
         }
     }
+}
+
+@Composable
+private fun VideoDock(
+    state: ElementCallScreenState,
+    dock: VideoDockLayout,
+    onPickAudio: () -> Unit,
+    onExplainMicrophone: () -> Unit,
+    modifier: Modifier,
+) {
+    val wide = dock == VideoDockLayout.Wide
+    val labelled = dock.labelled
+    val shape = RoundedCornerShape(if (labelled) 30.dp else 24.dp)
+    val spacing = when {
+        wide -> 12.dp
+        labelled -> 0.dp
+        else -> 6.dp
+    }
+    // At 360dp: 4dp margins, 272dp controls, 8dp gap, 72dp end button.
+    // Only the controls can scroll; the end button stays reachable on a split screen.
+    Row(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = BAR_VERTICAL_PADDING)
+            .wrapContentWidth(Alignment.CenterHorizontally)
+            .scrollable(rememberScrollableState { it }, Orientation.Vertical),
+        horizontalArrangement = Arrangement.spacedBy(if (wide) 16.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f, fill = false).callSurface(shape).clip(shape)
+                .then(if (dock == VideoDockLayout.Narrow) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
+                .padding(PILL_PADDING),
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CompositionLocalProvider(LocalVideoDock provides true) {
+                DockControl(labelled, R.string.element_call_dock_audio_android) { AudioDeviceButton(state, onPickAudio) }
+                DockControl(labelled, R.string.element_call_dock_camera_android) { CameraButton(state, isLoading = false) }
+                DockControl(labelled, R.string.element_call_dock_mic_android) { MicrophoneButton(state, false, onExplainMicrophone) }
+                OptionalCallSlot(state, leadingGap = false, showCaptions = labelled)
+            }
+        }
+        VideoEndButton(state, labelled, shape)
+    }
+}
+
+@Composable
+private fun VideoEndButton(state: ElementCallScreenState, labelled: Boolean, shape: RoundedCornerShape) {
+    val colors = ElementCallTheme.colors
+    val fill = remember(colors) { Brush.verticalGradient(listOf(colors.hangUp, colors.hangUp.copy(alpha = 0.83f))) }
+    val description = stringResource(R.string.element_call_a11y_hang_up)
+    Column(
+        modifier = Modifier
+            .size(width = if (labelled) 72.dp else 60.dp, height = BUTTON_SIZE + PILL_PADDING * 2 + if (labelled) CAPTION_HEIGHT else 0.dp)
+            .shadow(6.dp, shape).background(fill).border(1.dp, colors.onOverlay.copy(alpha = 0.28f), shape)
+            .clickable(role = Role.Button) { state.eventSink(ElementCallScreenEvent.HangUp) },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(Modifier.size(BUTTON_SIZE), contentAlignment = Alignment.Center) {
+            Icon(ElementCallTheme.icons.endCall, contentDescription = description, modifier = Modifier.size(28.dp), tint = colors.onOverlay)
+        }
+        if (labelled) DockCaption(R.string.element_call_dock_end_android)
+    }
+}
+
+@Composable
+private fun MicrophoneButton(state: ElementCallScreenState, isLoading: Boolean, onExplainMicrophone: () -> Unit) {
+    val view = LocalView.current
+    val refused = (state.lobby as? ElementCallLobbyState.Ready)?.joinUnavailableReason == ElementCallLobbyJoinBlock.MICROPHONE_REFUSED
+    val meter = if (LocalVideoDock.current && state.isCameraEnabled && !state.isMicrophoneMuted && !state.microphoneCaptureFailed &&
+        state.connection == ElementCallConnection.Connected && !rememberReduceMotion()
+    ) {
+        state.tiles.firstOrNull { it.isLocal && !it.isScreenShare }?.let { state.audioLevels[it.memberId]?.level?.voiceIntensity() }
+    } else {
+        null
+    }
+    RoundCallButton(
+        meter = meter,
+        enabled = !isLoading && !state.microphoneCaptureFailed,
+        looksDisabled = refused,
+        onClick = {
+            if (state.isNativePlusEnabled) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            if (refused) onExplainMicrophone() else state.eventSink(ElementCallScreenEvent.ToggleMicrophoneMuted)
+        },
+        icon = if (state.isMicrophoneMuted || refused) ElementCallTheme.icons.microphoneOff else ElementCallTheme.icons.microphoneOn,
+        contentDescription = stringResource(
+            if (state.isMicrophoneMuted) R.string.element_call_a11y_unmute_microphone else R.string.element_call_a11y_mute_microphone
+        ),
+        isActive = state.isMicrophoneMuted,
+        stateDescription = if (refused) stringResource(R.string.element_call_permission_microphone_title) else null,
+    )
 }
 
 @Composable
@@ -1225,39 +1404,24 @@ private fun CameraButton(state: ElementCallScreenState, isLoading: Boolean) {
     )
 }
 
-/** The bar's last two places: the slot, grown in and out as it comes and goes, then hang up. */
 @Composable
-private fun CallBarSlotAndHangUp(state: ElementCallScreenState, leadingGap: Boolean = true, showCaptions: Boolean = false) {
+private fun OptionalCallSlot(state: ElementCallScreenState, leadingGap: Boolean, showCaptions: Boolean) {
     val slot = state.barSlot.takeIf { !state.isNativePlusEnabled || state.connection == ElementCallConnection.Connected }
     // Kept while it shrinks away, so the exit shows the button that is leaving.
     val shownSlot = remember { SlotHolder() }
     if (slot != null) shownSlot.value = slot
-    run {
-        AnimatedVisibility(visible = slot != null, enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut()) {
-            Row {
-                if (leadingGap) Spacer(Modifier.width(BUTTON_GAP))
-                shownSlot.value?.let {
-                    val caption = when ((it as? ElementCallBarSlot.Action)?.action) {
-                        ElementCallBarAction.RAISED_HAND -> R.string.element_call_dock_hand_android
-                        ElementCallBarAction.REACTIONS -> R.string.element_call_dock_reactions_android
-                        ElementCallBarAction.SCREEN_SHARE -> R.string.element_call_dock_share_android
-                        null -> R.string.element_call_dock_more_android
-                    }
-                    DockControl(showCaptions, caption) { CallBarSlot(state, it) }
+    AnimatedVisibility(visible = slot != null, enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut()) {
+        Row {
+            if (leadingGap) Spacer(Modifier.width(BUTTON_GAP))
+            shownSlot.value?.let {
+                val caption = when ((it as? ElementCallBarSlot.Action)?.action) {
+                    ElementCallBarAction.RAISED_HAND -> R.string.element_call_dock_hand_android
+                    ElementCallBarAction.REACTIONS -> R.string.element_call_dock_reactions_android
+                    ElementCallBarAction.SCREEN_SHARE -> R.string.element_call_dock_share_android
+                    null -> R.string.element_call_dock_more_android
                 }
+                DockControl(showCaptions, caption) { CallBarSlot(state, it) }
             }
-        }
-        // Native+ places both controls directly in the spaced row. Only the nested stock row needs a spacer.
-        if (leadingGap) Spacer(Modifier.width(BUTTON_GAP))
-        DockControl(showCaptions, R.string.element_call_dock_end_android) {
-            RoundCallButton(
-                onClick = { state.eventSink(ElementCallScreenEvent.HangUp) },
-                icon = ElementCallTheme.icons.endCall,
-                contentDescription = stringResource(R.string.element_call_a11y_hang_up),
-                isActive = false,
-                background = ElementCallTheme.colors.hangUp,
-                tint = ElementCallTheme.colors.onOverlay,
-            )
         }
     }
 }
@@ -1354,6 +1518,12 @@ private fun AudioDeviceButton(state: ElementCallScreenState, onPickAudio: () -> 
             if (other != null) state.eventSink(ElementCallScreenEvent.SelectAudioDevice(other)) else onPickAudio()
         },
         icon = iconType.icon(state.isNativePlusEnabled),
+        background = if (LocalVideoDock.current && selectedType != null && selectedType != CallAudioDeviceType.EARPIECE) {
+            ElementCallTheme.colors.sharingAccent.copy(alpha = 0.32f)
+        } else {
+            null
+        },
+        tint = if (LocalVideoDock.current) ElementCallTheme.colors.onOverlay else null,
         stateDescription = if (state.isNativePlusEnabled) state.selectedAudioDevice?.label(nativePlus = true) else null,
         contentDescription = stringResource(R.string.element_call_audio_output_title),
         // Highlighted when audio goes anywhere but the earpiece - loudspeaker, headset, Bluetooth -
@@ -1376,11 +1546,18 @@ private fun RoundCallButton(
     background: Color? = null,
     tint: Color? = null,
     stateDescription: String? = null,
+    meter: Float? = null,
 ) {
     val looksEnabled = enabled && !looksDisabled
+    val videoDock = LocalVideoDock.current
+    val shape = if (videoDock) RoundedCornerShape(17.dp) else CircleShape
+    val colors = ElementCallTheme.colors
     val resolvedBackground = background
-        // Darker than the pill it sits in, which is bgSubtleSecondary.
-        ?: if (isActive && looksEnabled) ElementCallTheme.colors.controlActiveBackground else ElementCallTheme.colors.bgCanvas
+        ?: when {
+            isActive && looksEnabled -> colors.controlActiveBackground
+            videoDock -> colors.onOverlay.copy(alpha = 0.13f)
+            else -> colors.bgCanvas
+        }
     val resolvedTint = when {
         // Resting, with a faint glyph: the theme has no disabled colour, and adding one would change a port every host fills.
         !looksEnabled -> ElementCallTheme.colors.iconSecondary.copy(alpha = DISABLED_ALPHA)
@@ -1405,15 +1582,24 @@ private fun RoundCallButton(
                 }
             }
             .size(BUTTON_SIZE)
-            .clip(CircleShape)
+            .clip(shape)
             .background(resolvedBackground)
-            .then(if (hasRing) Modifier.border(1.dp, ElementCallTheme.colors.borderControl, CircleShape) else Modifier),
+            .then(
+                when {
+                    videoDock -> Modifier.border(1.dp, colors.onOverlay.copy(alpha = 0.16f), shape)
+                    hasRing -> Modifier.border(1.dp, colors.borderControl, shape)
+                    else -> Modifier
+                }
+            ),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = resolvedTint,
-        )
+        if (meter != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, contentDescription = contentDescription, tint = resolvedTint, modifier = Modifier.size(22.dp))
+                VoiceMeter(meter, Modifier.size(12.dp))
+            }
+        } else {
+            Icon(imageVector = icon, contentDescription = contentDescription, tint = resolvedTint)
+        }
     }
 }
 

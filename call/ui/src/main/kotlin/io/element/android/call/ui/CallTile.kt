@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -130,12 +131,13 @@ internal fun StageCallTile(
     // Created whether or not the overlay is on, because two volatile writes per frame cost nothing
     // and making its existence conditional is what created the coupling in the first place.
     val frameCounter = remember { TileFrameCounter() }
+    val floatingVideo = appearance == CallTileAppearance.Floating && backdropLevel != null
     // Animated because the same tile changes appearance in place, and a corner snapping while the
     // tile is still travelling to its new rectangle reads as a glitch on top of the move.
     val corner by animateDpAsState(
         targetValue = when (appearance) {
             CallTileAppearance.Grid -> TILE_CORNER
-            CallTileAppearance.Floating -> FLOATING_CORNER
+            CallTileAppearance.Floating -> if (floatingVideo) 22.dp else FLOATING_CORNER
             else -> SPOTLIGHT_CORNER
         },
         label = "tileCorner",
@@ -151,6 +153,7 @@ internal fun StageCallTile(
     Box(
         modifier = modifier
             .semantics { contentDescription = description }
+            .then(if (floatingVideo) Modifier.shadow(8.dp, shape, clip = false) else Modifier)
             .clip(shape)
             .background(ElementCallTheme.colors.bgSubtlePrimary)
             // The ring is how "who is talking" is answered at a glance, and it is drawn from the
@@ -167,6 +170,11 @@ internal fun StageCallTile(
                     tile.isHandRaised && (appearance == CallTileAppearance.Grid || appearance == CallTileAppearance.Floating) ->
                         Modifier.border(ACTIVE_SPEAKER_BORDER, ElementCallTheme.colors.borderRaisedHand, shape)
                     // Over a tile it overlaps, ours needs an edge of its own (019 R2).
+                    floatingVideo -> {
+                        val edge = ElementCallTheme.colors.onOverlay
+                        val rim = remember(edge) { Brush.linearGradient(listOf(edge.copy(alpha = 0.8f), edge.copy(alpha = 0.22f), edge.copy(alpha = 0.58f))) }
+                        Modifier.border(2.dp, rim, shape)
+                    }
                     appearance == CallTileAppearance.Floating -> Modifier.border(FLOATING_BORDER, ElementCallTheme.colors.borderThumbnail, shape)
                     else -> Modifier
                 }
@@ -174,6 +182,7 @@ internal fun StageCallTile(
     ) {
         val avatarSize = when (appearance) {
             CallTileAppearance.Grid, CallTileAppearance.Floating -> ElementCallAvatarSize.Tile
+            CallTileAppearance.FullBleed -> if (backdropLevel != null) 112.dp else ElementCallAvatarSize.Spotlight
             else -> ElementCallAvatarSize.Spotlight
         }
         if (videoFrames != null) {
@@ -215,7 +224,7 @@ internal fun StageCallTile(
             Box(modifier = Modifier.fillMaxSize().offset(y = -avatarRaise), contentAlignment = Alignment.Center) {
                 // One to one, the picture fills the screen and has no edge for the speaking ring.
                 if (backdropLevel != null) {
-                    if (!rememberReduceMotion()) TileVoiceHalo(avatarSize, backdropLevel.voiceIntensity())
+                    if (!rememberReduceMotion()) TileVoiceHalo(avatarSize, backdropLevel, expanded = appearance == CallTileAppearance.FullBleed)
                 } else if (appearance == CallTileAppearance.FullBleed) {
                     SpeakingPulses(isSpeaking = tile.isActiveSpeaker, avatarSize = ElementCallAvatarSize.Spotlight)
                 }

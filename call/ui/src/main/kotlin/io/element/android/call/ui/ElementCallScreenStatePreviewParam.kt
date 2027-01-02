@@ -445,6 +445,21 @@ open class ElementCallScreenStatePreviewParam : PreviewParameterProvider<Element
                 participants = listOf(aLocalParticipant(isMuted = true), aRemoteCameraParticipant()),
                 videoFrames = mapOf(A_REMOTE_MEMBER_ID to emptyFlow()),
             ).copy(isNativePlusEnabled = true, microphoneCaptureFailed = true),
+            anElementCallScreenState(
+                isDm = true,
+                memberCount = 2,
+                roomName = "Alexandra García",
+                participants = listOf(aLocalParticipant().copy(streams = aRemoteCameraParticipant().streams), aRemoteCameraParticipant()),
+                isCameraEnabled = true,
+                isCameraPermissionGranted = true,
+                selectedAudioDevice = A_SPEAKER,
+                audioLevels = mapOf(A_LOCAL_MEMBER_ID to MatrixRtcAudioLevel(level = 0.7f, frameCount = 80)),
+                receiveStats = mapOf(
+                    MatrixRtcStreamRef(A_REMOTE_MEMBER_ID, MatrixRtcStreamKind.CAMERA) to aReceiveStats().copy(framesDecoded = 20),
+                    MatrixRtcStreamRef(A_REMOTE_MEMBER_ID, MatrixRtcStreamKind.MICROPHONE) to aReceiveStats().copy(intervalLossPercent = 0.4),
+                ),
+                videoFrames = mapOf(OWN_CAMERA_TILE_ID to emptyFlow(), A_REMOTE_MEMBER_ID to emptyFlow()),
+            ).copy(isNativePlusEnabled = true),
         )
 }
 
